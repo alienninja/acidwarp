@@ -36,6 +36,8 @@ static int use_modern_effect = 0;
 static int selected_effect = 0;
 static uint32_t effect_cycle_start_time = 0; // For automatic cycling
 static const uint32_t EFFECT_CYCLE_INTERVAL_MS = 8000; // 8 seconds per effect
+static const uint32_t MANDELBROT_CYCLE_MS = 54000;
+static int lock_effect = 0;
 
 // Add global to track fullscreen mode
 static int gl_fullscreen = 0;
@@ -46,6 +48,32 @@ static GLuint julia_program = 0;
 
 static const char *mandelbrot_frag_path = "shaders/mandelbrot.frag";
 static const char *julia_frag_path = "shaders/julia.frag";
+
+typedef struct {
+    double center_x, center_y, zoom;
+    int max_iter;
+} MandelbrotCamera;
+
+static double smoothstep(double x) {
+    x = fmax(0.0, fmin(1.0, x));
+    return x * x * (3.0 - 2.0 * x);
+}
+
+static MandelbrotCamera mandelbrot_camera(uint32_t elapsed_ms) {
+    const double target_x = -0.7436438870371587;
+    const double target_y = 0.1318259042053120;
+    double t = (elapsed_ms % MANDELBROT_CYCLE_MS) * 0.001;
+    double depth = t < 42.0 ? smoothstep(t / 42.0) : smoothstep((54.0 - t) / 12.0);
+    double log_zoom = depth * log(1000000.0); // Adjust for desired detail
+    double approach = smoothstep(log_zoom / log(12.0));
+    MandelbrotCamera camera = {
+        -0.5 + (target_x + 0.5) * approach,
+        target_y * approach,
+        exp(log_zoom),
+        350 + (int)(80.0 * log_zoom / log(10.0))
+    };
+    return camera;
+}
 
 // Utility to load shader file
 static char *load_file(const char *path) {
@@ -171,7 +199,11 @@ int renderer_gl_init(RendererGLConfig *cfg) {
         return 0;
     }
     // Load Mandelbrot shader
-    mandelbrot_program = create_program(mandelbrot_frag_path);
+    if (GLEW_VERSION_4_0 || GLEW_ARB_gpu_shader_fp64) {
+        mandelbrot_program = create_program(mandelbrot_frag_path);
+    } else {
+        fprintf(stderr, "Mandelbrot shader requires GPU double precision (GL 4.0 or ARB_gpu_shader_fp64).\n");
+    }
     if (!mandelbrot_program) {
         fprintf(stderr, "Failed to load Mandelbrot shader.\n");
     }
@@ -237,7 +269,7 @@ void renderer_gl_present() {
 }
 
 // Render Mandelbrot using shader
-static void renderer_gl_present_mandelbrot_shader(float time_s) {
+static void renderer_gl_present_mandelbrot_shader(float time_s, uint32_t elapsed_ms) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(mandelbrot_program);
@@ -245,18 +277,20 @@ static void renderer_gl_present_mandelbrot_shader(float time_s) {
     int loc_res = glGetUniformLocation(mandelbrot_program, "u_resolution");
     int loc_zoom = glGetUniformLocation(mandelbrot_program, "u_zoom");
     int loc_swirl = glGetUniformLocation(mandelbrot_program, "u_swirl");
-    int loc_center = glGetUniformLocation(mandelbrot_program, "u_center");
-    // Stable Mandelbrot: Fixed Zoom, Fixed Center, Color Cycling
-    const double center_x_ref = -0.743643887037158704752191506114774;
-    const double center_y_ref = 0.131825904205311970493132056385139;
-    double zoom = 80000.0; // Adjust for desired detail
-    float center_x = (float)center_x_ref;
-    float center_y = (float)center_y_ref;
+    int loc_center_hi = glGetUniformLocation(mandelbrot_program, "u_center_hi");
+    int loc_center_lo = glGetUniformLocation(mandelbrot_program, "u_center_lo");
+    int loc_max_iter = glGetUniformLocation(mandelbrot_program, "u_max_iter");
+    // Stable Mandelbrot: guided zoom, precise center, color cycling
+    MandelbrotCamera camera = mandelbrot_camera(elapsed_ms);
+    float center_x_hi = (float)camera.center_x;
+    float center_y_hi = (float)camera.center_y;
     float swirl = 0.15f * sinf(0.3f * time_s); // Smooth oscillation
     glUniform1f(loc_time, time_s);
     glUniform2f(loc_res, (float)gl_width, (float)gl_height);
-    glUniform1f(loc_zoom, (float)zoom);
-    glUniform2f(loc_center, center_x, center_y);
+    glUniform1f(loc_zoom, (float)camera.zoom);
+    glUniform2f(loc_center_hi, center_x_hi, center_y_hi);
+    glUniform2f(loc_center_lo, (float)(camera.center_x - center_x_hi), (float)(camera.center_y - center_y_hi));
+    glUniform1i(loc_max_iter, camera.max_iter);
     glUniform1f(loc_swirl, swirl);
     // Fullscreen quad
     float verts[8] = {-1,-1, 1,-1, 1,1, -1,1};
@@ -406,13 +440,18 @@ typedef struct {
 void renderer_gl_mainloop() {
     RendererGLEventState state = {1};
     SDL_Event event;
-    uint32_t last_effect = (uint32_t)-1;
     effect_cycle_start_time = SDL_GetTicks();
     while (state.running) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) state.running = 0;
             if (event.type == SDL_KEYDOWN) {
                 if (event.key.keysym.sym == SDLK_ESCAPE) state.running = 0;
+                if (event.key.keysym.sym == SDLK_l) lock_effect = !lock_effect;
+                if (event.key.keysym.sym == SDLK_m) {
+                    selected_effect = EFFECT_IDX_MANDELBROT;
+                    lock_effect = 1;
+                    effect_cycle_start_time = SDL_GetTicks();
+                }
                 if (event.key.keysym.sym == SDLK_n) {
                     selected_effect = (selected_effect + 1) % rgb_effect_count;
 #ifdef DEBUG
@@ -429,9 +468,10 @@ void renderer_gl_mainloop() {
                 }
             }
         }
-        int time_ms = SDL_GetTicks();
+        uint32_t time_ms = SDL_GetTicks();
         // Automatic cycling
-        if ((uint32_t)(time_ms - effect_cycle_start_time) > EFFECT_CYCLE_INTERVAL_MS) {
+        uint32_t interval = selected_effect == EFFECT_IDX_MANDELBROT ? MANDELBROT_CYCLE_MS : EFFECT_CYCLE_INTERVAL_MS;
+        if (!lock_effect && time_ms - effect_cycle_start_time >= interval) {
             int prev_effect = selected_effect;
             // Pick a new random effect, not the same as current
             int next_effect;
@@ -447,7 +487,7 @@ void renderer_gl_mainloop() {
         float time_s = time_ms * 0.001f;
         // Use GPU Mandelbrot/Julia if selected (only at correct indices)
         if (selected_effect == EFFECT_IDX_MANDELBROT && mandelbrot_program) {
-            renderer_gl_present_mandelbrot_shader(time_s);
+            renderer_gl_present_mandelbrot_shader(time_s, time_ms - effect_cycle_start_time);
         } else if (selected_effect == EFFECT_IDX_JULIA && julia_program) {
             renderer_gl_present_julia_shader(time_s);
         } else {

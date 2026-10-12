@@ -17,6 +17,7 @@ emcc acidwarp.c \
     -sWASM=1 \
     -sALLOW_MEMORY_GROWTH=1 \
     -O2 \
+    -sMINIFY_HTML=0 \
     --shell-file shell.html \
     -o index.html
 

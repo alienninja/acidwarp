@@ -3,6 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- SEO Meta Tags -->
+    <meta name="description" content="WebGL port of Acidwarp, the classic 1992 psychedelic fractal visualizer. Real-time GPU-accelerated patterns in your browser.">
+    <meta property="og:title" content="Acidwarp - Classic Psychedelic Visualization">
+    <meta property="og:description" content="Experience Acidwarp in your browser - a WebGL port of Noah Spurrier's iconic 1992 psychedelic visualization.">
+    <meta property="og:type" content="website">
     <title>Acidwarp</title>
     <style>
         * {
@@ -165,6 +170,11 @@
             }
             .touch-controls {
                 display: flex;
+                gap: 6px;
+                padding: 12px 8px;
+            }
+            .touch-btn {
+                padding: 10px;
             }
             .touch-hint {
                 display: block;
@@ -206,6 +216,7 @@
     
     <div class="controls">
         <kbd>M</kbd> Toggle Mode &nbsp;
+        <kbd>D</kbd> Mandelbrot Dive &nbsp;
         <kbd>←</kbd><kbd>→</kbd> Prev/Next &nbsp;
         <kbd>SPACE</kbd> Pause &nbsp;
         <kbd>L</kbd> Lock &nbsp;
@@ -223,6 +234,7 @@
     <div class="touch-controls" id="touch-controls">
         <button class="touch-btn" id="btn-prev">◀</button>
         <button class="touch-btn" id="btn-mode">M</button>
+        <button class="touch-btn" id="btn-dive">D</button>
         <button class="touch-btn" id="btn-pause">⏸</button>
         <button class="touch-btn" id="btn-lock">🔒</button>
         <button class="touch-btn" id="btn-next">▶</button>
@@ -231,7 +243,7 @@
     <script type='text/javascript'>
         var statusElement = document.getElementById('status');
         var loadingElement = document.getElementById('loading');
-        
+
         var Module = {
             preRun: [],
             postRun: [function() {
@@ -341,6 +353,9 @@
             });
             document.getElementById('btn-mode').addEventListener('click', function() {
                 simulateKey('m');
+            });
+            document.getElementById('btn-dive').addEventListener('click', function() {
+                simulateKey('d');
             });
             document.getElementById('btn-pause').addEventListener('click', function() {
                 simulateSpace();

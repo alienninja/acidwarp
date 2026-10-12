@@ -2,6 +2,8 @@
 
 WebGL/Emscripten port of the classic Acidwarp visual effects program.
 
+Press `D` (or the `D` touch button) to start the repeating Mandelbrot dive. The WebGL 1 shader limits the zoom to 200× for float precision; the desktop OpenGL renderer supports a deeper route.
+
 ## Building
 
 ### Prerequisites

@@ -65,9 +65,11 @@ make
 # or with CMake:
 mkdir build && cd build && cmake .. && make
 
-# Run
-./acidwarp
+# Run (from the acidwarp directory so shaders/ can be found)
+./acidwarp --renderer=opengl
 ```
+
+In the desktop OpenGL renderer, press `M` to start and hold the guided Mandelbrot dive. Press `L` to toggle automatic effect cycling, `N`/`P` to change effects, and `ESC` to quit. The dive returns smoothly to the overview and repeats while held; GPU double precision limits its maximum zoom.
 
 ## Project Structure
 

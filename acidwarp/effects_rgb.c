@@ -402,6 +402,24 @@ void effect_2d_wave4_rgb(uint32_t *buf, int w, int h, int time_ms) {
     }
 }
 
+void effect_mandelbrot_rgb(uint32_t *buf, int w, int h, int time_ms) {
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            double cx = -0.5 + (x + 0.5 - w * 0.5) * 3.0 / h;
+            double cy = (y + 0.5 - h * 0.5) * 3.0 / h;
+            double zx = 0.0, zy = 0.0;
+            int iter = 0;
+            for (; iter < 160; ++iter) {
+                double next_x = zx * zx - zy * zy + cx;
+                zy = 2.0 * zx * zy + cy;
+                zx = next_x;
+                if (zx * zx + zy * zy > 4.0) break;
+            }
+            buf[y * w + x] = iter == 160 ? 0xFF040612 : hsv2rgb(fmodf(iter * 0.025f + time_ms * 0.000045f, 1.0f), 0.8f, 1.0f);
+        }
+    }
+}
+
 // Julia Set (animated c, swirl, zoom, dynamic palette)
 void effect_julia_rgb(uint32_t *buf, int w, int h, int time_ms) {
     double t = time_ms * 0.00004;
@@ -464,6 +482,7 @@ rgb_effect_fn rgb_effects[] = {
     effect_nested_trig_rgb,
     effect_2d_wave3_rgb,
     effect_2d_wave4_rgb,
+    effect_mandelbrot_rgb,
     effect_julia_rgb
 };
 

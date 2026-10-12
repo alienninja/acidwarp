@@ -38,6 +38,38 @@ int modern_mode = 0;  // 0 = classic (original patterns), 1 = modern (RGB effect
 int current_modern_effect = 0;
 #define NUM_MODERN_EFFECTS 6
 static Uint32 effect_time_base = 0;  // For animated effects
+static Uint32 pause_started = 0;
+
+typedef struct {
+    double center_x, center_y, zoom;
+    int max_iter;
+} MandelbrotCamera;
+
+static double mandelbrot_smoothstep(double x) {
+    x = fmax(0.0, fmin(1.0, x));
+    return x * x * (3.0 - 2.0 * x);
+}
+
+static MandelbrotCamera mandelbrot_camera(Uint32 elapsed_ms) {
+    const double target_x = -0.7436438870371587;
+    const double target_y = 0.1318259042053120;
+    double t = (elapsed_ms % 54000) * 0.001;
+    double depth = t < 42.0 ? mandelbrot_smoothstep(t / 42.0) : mandelbrot_smoothstep((54.0 - t) / 12.0);
+    double log_zoom = depth * log(200.0);
+    double approach = mandelbrot_smoothstep(log_zoom / log(12.0));
+    MandelbrotCamera camera = {
+        -0.5 + (target_x + 0.5) * approach,
+        target_y * approach,
+        exp(log_zoom),
+        120 + (int)(60.0 * log_zoom / log(10.0))
+    };
+    return camera;
+}
+
+static void restart_effect(void) {
+    effect_time_base = SDL_GetTicks();
+    if (paused) pause_started = effect_time_base;
+}
 
 // Classic mode frame timing - original uses usleep(30000) = 30ms between frames
 // At 60fps we get ~16.6ms per frame, so we skip frames to match original speed
@@ -146,33 +178,28 @@ static const char *frag_mandelbrot_v1 =
     "varying vec2 uv;\n"
     "uniform float time;\n"
     "uniform vec2 resolution;\n"
+    "uniform vec2 center;\n"
+    "uniform float zoom;\n"
+    "uniform int max_iter;\n"
     "void main() {\n"
-    "    float t = time * 0.1;\n"
-    "    float zoom = 1.5 + sin(t * 0.5) * 1.4;\n"
-    "    vec2 center = vec2(-0.745 + sin(t * 0.3) * 0.1, 0.186 + cos(t * 0.3) * 0.1);\n"
-    "    vec2 c = (uv - 0.5) * 2.0 / zoom + center;\n"
-    "    c.x *= resolution.x / resolution.y;\n"
+    "    vec2 p = (uv - 0.5) * 2.0;\n"
+    "    p.x *= resolution.x / resolution.y;\n"
+    "    vec2 c = center + p * (1.5 / zoom);\n"
     "    vec2 z = vec2(0.0);\n"
-    "    float iter = 0.0;\n"
-    "    for (int i = 0; i < 200; i++) {\n"
-    "        if (dot(z, z) > 4.0) break;\n"
+    "    int iter = 0;\n"
+    "    for (int i = 0; i < 280; i++) {\n"
+    "        if (i >= max_iter) break;\n"
     "        z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c;\n"
-    "        iter += 1.0;\n"
+    "        if (dot(z, z) > 4.0) { iter = i + 1; break; }\n"
     "    }\n"
-    "    if (iter >= 199.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
-    "    float smooth_iter = iter + 1.0 - log(log(length(z))) / log(2.0);\n"
-    "    float hue = mod(smooth_iter * 0.1 + t, 1.0);\n"
-    "    float h6 = hue * 6.0;\n"
-    "    float f = fract(h6);\n"
-    "    float hi = floor(mod(h6, 6.0));\n"
-    "    vec3 col;\n"
-    "    if (hi < 1.0) col = vec3(1.0, f, 0.0);\n"
-    "    else if (hi < 2.0) col = vec3(1.0 - f, 1.0, 0.0);\n"
-    "    else if (hi < 3.0) col = vec3(0.0, 1.0, f);\n"
-    "    else if (hi < 4.0) col = vec3(0.0, 1.0 - f, 1.0);\n"
-    "    else if (hi < 5.0) col = vec3(f, 0.0, 1.0);\n"
-    "    else col = vec3(1.0, 0.0, 1.0 - f);\n"
-    "    gl_FragColor = vec4(col, 1.0);\n"
+    "    if (iter == 0) { gl_FragColor = vec4(0.015, 0.025, 0.07, 1.0); return; }\n"
+    "    float mu = float(iter) + 1.0 - log2(log2(length(z)));\n"
+    "    float t = mod(mu * 0.025 + time * 0.045, 1.0);\n"
+    "    vec3 a = vec3(0.1, 0.2, 0.8);\n"
+    "    vec3 b = vec3(0.9, 0.8, 0.2);\n"
+    "    vec3 d = vec3(0.8, 0.1, 0.2);\n"
+    "    vec3 color = t < 0.5 ? mix(a, b, t * 2.0) : mix(b, d, (t - 0.5) * 2.0);\n"
+    "    gl_FragColor = vec4(color, 1.0);\n"
     "}\n";
 
 static const char *frag_burning_ship_v1 = 
@@ -391,24 +418,24 @@ void effect_burning_ship(Uint32 *buf, int w, int h, int time_ms) {
 
 void effect_mandelbrot(Uint32 *buf, int w, int h, int time_ms) {
     /* Animated zoom into the Mandelbrot set */
-    float t = time_ms * 0.0001f;
-    float zoom = 1.5f + sinf(t * 0.5f) * 1.4f;  /* Zoom oscillates */
-    float cx = -0.745f + sinf(t * 0.3f) * 0.1f; /* Pan around interesting area */
-    float cy = 0.186f + cosf(t * 0.3f) * 0.1f;
+    MandelbrotCamera camera = mandelbrot_camera((Uint32)time_ms);
+    double zoom = camera.zoom;  /* Zoom follows curated dive */
+    double cx = camera.center_x; /* Pan toward a stable target */
+    double cy = camera.center_y;
     
-    int max_iter = 200 + (int)(sinf(t) * 50 + 50);  /* Higher iterations for detail */
+    int max_iter = camera.max_iter;  /* Higher iterations for detail */
     
     for (int py = 0; py < h; py++) {
         for (int px = 0; px < w; px++) {
             /* Map pixel to complex plane */
-            float x0 = (px - w/2.0f) / (w/4.0f) / zoom + cx;
-            float y0 = (py - h/2.0f) / (h/4.0f) / zoom + cy;
+            double x0 = cx + (px + 0.5 - w * 0.5) * 3.0 / (h * zoom);
+            double y0 = cy + (py + 0.5 - h * 0.5) * 3.0 / (h * zoom);
             
-            float x = 0, y = 0;
+            double x = 0, y = 0;
             int iter = 0;
             
-            while (x*x + y*y <= 4.0f && iter < max_iter) {
-                float xtemp = x*x - y*y + x0;
+            while (x*x + y*y <= 4.0 && iter < max_iter) {
+                double xtemp = x*x - y*y + x0;
                 y = 2*x*y + y0;
                 x = xtemp;
                 iter++;
@@ -416,11 +443,11 @@ void effect_mandelbrot(Uint32 *buf, int w, int h, int time_ms) {
             
             /* Color based on iteration count with smooth coloring */
             if (iter == max_iter) {
-                buf[py * w + px] = 0xFF000000;  /* Black for inside */
+                buf[py * w + px] = 0xFF040612;  /* Dark interior */
             } else {
                 /* Smooth coloring using escape time */
-                float smooth = iter + 1 - logf(logf(sqrtf(x*x + y*y))) / logf(2.0f);
-                float hue = fmodf(smooth * 0.1f + t, 1.0f);
+                float smooth = iter + 1 - log2(log2(hypot(x, y)));
+                float hue = fmodf(smooth * 0.025f + time_ms * 0.000045f, 1.0f);
                 
                 /* HSV to RGB (simplified) */
                 float r, g, b;
@@ -552,6 +579,12 @@ void render_frame(void) {
             
             glUniform1f(glGetUniformLocation(prog, "time"), time_sec);
             glUniform2f(glGetUniformLocation(prog, "resolution"), (float)w, (float)h);
+            if (current_modern_effect == 4) {
+                MandelbrotCamera camera = mandelbrot_camera(SDL_GetTicks() - effect_time_base);
+                glUniform2f(glGetUniformLocation(prog, "center"), (float)camera.center_x, (float)camera.center_y);
+                glUniform1f(glGetUniformLocation(prog, "zoom"), (float)camera.zoom);
+                glUniform1i(glGetUniformLocation(prog, "max_iter"), camera.max_iter);
+            }
             
             glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
             GLint posLoc = glGetAttribLocation(prog, "position");
@@ -629,6 +662,8 @@ void handle_sdl_events(void) {
                 exit(0);
             } else if (key == SDLK_SPACE || key == SDLK_p) {
                 paused = !paused;
+                if (paused) pause_started = SDL_GetTicks();
+                else effect_time_base += SDL_GetTicks() - pause_started;
             } else if (key == SDLK_l) {
                 locked = !locked;
                 LOCK = locked;
@@ -643,10 +678,17 @@ void handle_sdl_events(void) {
             } else if (key == SDLK_m) {
                 /* Toggle modern/classic mode */
                 modern_mode = !modern_mode;
+                if (modern_mode) restart_effect();
                 SKIP = 1; /* Force new image */
+            } else if (key == SDLK_d) {
+                modern_mode = 1;
+                current_modern_effect = 4;
+                restart_effect();
+                SKIP = 1;
             } else if (key == SDLK_LEFT) {
                 if (modern_mode) {
                     current_modern_effect = (current_modern_effect - 1 + NUM_MODERN_EFFECTS) % NUM_MODERN_EFFECTS;
+                    restart_effect();
                 } else {
                     /* Classic mode: go to previous pattern */
                     if (--imageFuncListIndex < 0) imageFuncListIndex = NUM_IMAGE_FUNCTIONS - 1;
@@ -658,6 +700,7 @@ void handle_sdl_events(void) {
             } else if (key == SDLK_RIGHT) {
                 if (modern_mode) {
                     current_modern_effect = (current_modern_effect + 1) % NUM_MODERN_EFFECTS;
+                    restart_effect();
                 } else {
                     /* Classic mode: go to next pattern */
                     if (++imageFuncListIndex >= NUM_IMAGE_FUNCTIONS) imageFuncListIndex = 0;
@@ -1137,7 +1180,7 @@ int main(int argc, char *argv[]) {
     RANDOMIZE();
     
     printf("Acidwarp WebGL Edition (2025)\n");
-    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Mode [F]=Fullscreen [ESC]=Quit\n");
+    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Mode [D]=Mandelbrot Dive [F]=Fullscreen [ESC]=Quit\n");
     
     graphicsinit();
 
