@@ -6,7 +6,7 @@ set -e
 
 echo "Building Acidwarp for production..."
 
-emcc acidwarp.c \
+emcc acidwarp.c worlds.c quality.c \
     ../acidwarp/bit_map.c \
     ../acidwarp/image.c \
     ../acidwarp/lut.c \

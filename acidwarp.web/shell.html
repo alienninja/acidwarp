@@ -44,6 +44,7 @@
         canvas.emscripten {
             display: block;
             background: #000;
+            touch-action: none;
         }
         
         @media (min-width: 769px) {
@@ -97,6 +98,32 @@
             50% { opacity: 0.5; }
         }
         
+        .controls span {
+            cursor: pointer;
+            white-space: nowrap;
+            margin: 0 6px;
+            line-height: 2;
+        }
+
+        #message {
+            position: absolute;
+            left: 50%;
+            bottom: 12%;
+            transform: translateX(-50%);
+            padding: 8px 18px;
+            background: rgba(0, 0, 0, 0.65);
+            border-radius: 5px;
+            font-size: 18px;
+            text-align: center;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.4s;
+        }
+
+        #message.visible {
+            opacity: 1;
+        }
+
         .footer {
             margin-top: 30px;
             font-size: 12px;
@@ -196,13 +223,24 @@
             display: none;
         }
         body.fullscreen h1,
+        body.fullscreen .controls,
+        body.fullscreen .footer,
         body.fullscreen .touch-hint,
         body.fullscreen #status {
             display: none;
         }
         body.fullscreen #canvas-container {
+            position: fixed;
+            top: 0;
+            left: 0;
             border: none;
             box-shadow: none;
+        }
+        body.fullscreen canvas.emscripten {
+            width: 100vw !important;
+            height: 100vh !important;
+            max-width: none;
+            max-height: none;
         }
     </style>
 </head>
@@ -212,16 +250,21 @@
     <div id="canvas-container">
         <div class="loading" id="loading">Loading...</div>
         <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+        <div id="message"></div>
     </div>
     
     <div class="controls">
-        <kbd>M</kbd> Classic / Modern &nbsp;
-        <kbd>D</kbd> Mandelbrot Dive &nbsp;
-        <kbd>Z</kbd> Zoom Step &nbsp;
-        <kbd>←</kbd><kbd>→</kbd> Prev/Next &nbsp;
-        <kbd>SPACE</kbd> Pause &nbsp;
-        <kbd>L</kbd> Lock &nbsp;
-        <kbd>F</kbd> Fullscreen
+        <span data-key="m"><kbd>M</kbd> Classic / Modern</span>
+        <span data-key="t"><kbd>T</kbd> 3D Tour</span>
+        <span data-key="Enter"><kbd>ENTER</kbd> Fly with arrows</span>
+        <span data-key="d"><kbd>D</kbd> Mandelbrot Dive</span>
+        <span data-key="z"><kbd>Z</kbd> Zoom Step</span>
+        <span data-key="ArrowLeft"><kbd>←</kbd> Prev</span>
+        <span data-key="ArrowRight"><kbd>→</kbd> Next</span>
+        <span data-key=" "><kbd>SPACE</kbd> Pause</span>
+        <span data-key="l"><kbd>L</kbd> Lock</span>
+        <span data-key="f"><kbd>F</kbd> Fullscreen</span>
+        <div>In the 3D worlds, drag to fly</div>
     </div>
     
     <div id="status"></div>
@@ -231,15 +274,16 @@
     </div>
 
     <!-- Mobile touch controls -->
-    <div class="touch-hint" id="touch-hint">Swipe ←→ • Tap=Pause • Double-tap=Fullscreen</div>
+    <div class="touch-hint" id="touch-hint">Swipe ←→ • Tap=Pause • Double-tap=Fullscreen<br>3D worlds: hold and drag to fly, two-finger swipe ←→</div>
     <div class="touch-controls" id="touch-controls">
-        <button class="touch-btn" id="btn-prev">◀</button>
-        <button class="touch-btn" id="btn-mode">M</button>
-        <button class="touch-btn" id="btn-dive">D</button>
-        <button class="touch-btn" id="btn-depth">Z</button>
-        <button class="touch-btn" id="btn-pause">⏸</button>
-        <button class="touch-btn" id="btn-lock">🔒</button>
-        <button class="touch-btn" id="btn-next">▶</button>
+        <button class="touch-btn" data-key="ArrowLeft">◀</button>
+        <button class="touch-btn" data-key="m">M</button>
+        <button class="touch-btn" data-key="t">3D</button>
+        <button class="touch-btn" data-key="d">D</button>
+        <button class="touch-btn" data-key="z">Z</button>
+        <button class="touch-btn" data-key=" ">⏸</button>
+        <button class="touch-btn" data-key="l">🔒</button>
+        <button class="touch-btn" data-key="ArrowRight">▶</button>
     </div>
 
     <script type='text/javascript'>
@@ -286,125 +330,173 @@
             loadingElement.innerHTML = 'Error loading';
         };
 
-        // Mobile touch support
+        // Controls: buttons, touch gestures, mouse steering and fullscreen
         (function() {
             var canvas = document.getElementById('canvas');
-            var touchStartX = 0;
-            var touchStartY = 0;
-            var lastTap = 0;
+            var SPECIAL_KEYS = {
+                ' ': ['Space', 32],
+                'Enter': ['Enter', 13],
+                'ArrowLeft': ['ArrowLeft', 37],
+                'ArrowRight': ['ArrowRight', 39]
+            };
 
             // SDL listens on window, so dispatch once and let the event bubble up.
             // The keyup matters: without it SDL treats later presses as key repeats.
-            function simulateKey(key, code, keyCode) {
+            function simulateKey(key) {
+                var special = SPECIAL_KEYS[key];
+                var code = special ? special[0] : 'Key' + key.toUpperCase();
+                var keyCode = special ? special[1] : key.toUpperCase().charCodeAt(0);
                 ['keydown', 'keyup'].forEach(function(type) {
                     canvas.dispatchEvent(new KeyboardEvent(type, {
                         key: key,
-                        code: code || 'Key' + key.toUpperCase(),
-                        keyCode: keyCode || key.toUpperCase().charCodeAt(0),
-                        which: keyCode || key.toUpperCase().charCodeAt(0),
+                        code: code,
+                        keyCode: keyCode,
+                        which: keyCode,
                         bubbles: true,
                         cancelable: true
                     }));
                 });
             }
 
-            function simulateArrow(direction) {
-                if (direction === 'left') simulateKey('ArrowLeft', 'ArrowLeft', 37);
-                else simulateKey('ArrowRight', 'ArrowRight', 39);
-            }
+            document.querySelectorAll('[data-key]').forEach(function(element) {
+                element.addEventListener('click', function() {
+                    element.blur(); // or Enter would press the button again
+                    simulateKey(element.getAttribute('data-key'));
+                });
+            });
 
-            function simulateSpace() {
-                simulateKey(' ', 'Space', 32);
-            }
+            // Short messages from the program, such as the name of an effect
+            var message = document.getElementById('message');
+            var messageTimer = 0;
+            window['acidwarpMessage'] = function(text) {
+                message.textContent = text;
+                message.classList.add('visible');
+                clearTimeout(messageTimer);
+                messageTimer = setTimeout(function() {
+                    message.classList.remove('visible');
+                }, 2500);
+            };
 
+            // Fullscreen covers the whole page; the program then draws at a higher
+            // resolution. iPhones have no fullscreen API, so fill the window instead.
             function toggleFullscreen() {
-                if (!document.fullscreenElement) {
-                    document.documentElement.requestFullscreen().then(function() {
-                        document.body.classList.add('fullscreen');
-                    }).catch(function() {});
+                var root = document.documentElement;
+                var element = document.fullscreenElement || document.webkitFullscreenElement;
+                var request = root.requestFullscreen || root.webkitRequestFullscreen;
+                if (element) {
+                    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+                } else if (request) {
+                    var result = request.call(root);
+                    if (result && result.catch) result.catch(function() {});
                 } else {
-                    document.exitFullscreen().then(function() {
-                        document.body.classList.remove('fullscreen');
-                    }).catch(function() {});
+                    document.body.classList.toggle('fullscreen');
                 }
             }
-
-            // Button handlers
-            document.getElementById('btn-prev').addEventListener('click', function() {
-                simulateArrow('left');
+            ['fullscreenchange', 'webkitfullscreenchange'].forEach(function(type) {
+                document.addEventListener(type, function() {
+                    var on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+                    document.body.classList.toggle('fullscreen', on);
+                });
             });
-            document.getElementById('btn-next').addEventListener('click', function() {
-                simulateArrow('right');
-            });
-            document.getElementById('btn-mode').addEventListener('click', function() {
-                simulateKey('m');
-            });
-            document.getElementById('btn-dive').addEventListener('click', function() {
-                simulateKey('d');
-            });
-            document.getElementById('btn-depth').addEventListener('click', function() {
-                simulateKey('z');
-            });
-            document.getElementById('btn-pause').addEventListener('click', function() {
-                simulateSpace();
-            });
-            document.getElementById('btn-lock').addEventListener('click', function() {
-                simulateKey('l');
+            window.addEventListener('keydown', function(e) {
+                if ((e.key === 'f' || e.key === 'F') && !e.repeat && !e.ctrlKey && !e.metaKey) toggleFullscreen();
             });
 
-            // Touch gestures on canvas
+            // Steering: the farther from where the drag began, the sharper the turn
+            var steering = false;
+            function inWorld() {
+                return !!(Module['_acidwarp_in_world'] && Module['_acidwarp_in_world']());
+            }
+            function steer(dx, dy) {
+                var reach = Math.min(canvas.clientWidth, canvas.clientHeight) * 0.3;
+                steering = true;
+                Module['_acidwarp_steer'](1, Math.max(-1, Math.min(1, dx / reach)), Math.max(-1, Math.min(1, -dy / reach)));
+            }
+            function stopSteering() {
+                if (steering) Module['_acidwarp_steer'](0, 0, 0);
+                steering = false;
+            }
+
+            var mouseStart = null;
+            canvas.addEventListener('mousedown', function(e) {
+                if (e.button === 0 && inWorld()) mouseStart = [e.clientX, e.clientY];
+            });
+            window.addEventListener('mousemove', function(e) {
+                if (mouseStart) steer(e.clientX - mouseStart[0], e.clientY - mouseStart[1]);
+            });
+            ['mouseup', 'blur'].forEach(function(type) {
+                window.addEventListener(type, function() {
+                    mouseStart = null;
+                    stopSteering();
+                });
+            });
+
+            // Touch: swipe, tap and double-tap; in a 3D world one finger steers
+            var touchStart = null;
+            var fingers = 0;
+            var lastTap = 0;
+            var tapTimer = 0;
+
+            function middle(touches) {
+                var x = 0, y = 0;
+                for (var i = 0; i < touches.length; i++) {
+                    x += touches[i].clientX / touches.length;
+                    y += touches[i].clientY / touches.length;
+                }
+                return [x, y];
+            }
+
             canvas.addEventListener('touchstart', function(e) {
-                touchStartX = e.touches[0].clientX;
-                touchStartY = e.touches[0].clientY;
+                fingers = e.touches.length;
+                touchStart = middle(e.touches);
+                touchStart.push(touchStart[0], touchStart[1]); // latest position
+                if (fingers > 1) stopSteering();
+            }, { passive: true });
+
+            canvas.addEventListener('touchmove', function(e) {
+                if (!touchStart || e.touches.length !== fingers) return;
+                var now = middle(e.touches);
+                touchStart[2] = now[0];
+                touchStart[3] = now[1];
+                var dx = now[0] - touchStart[0], dy = now[1] - touchStart[1];
+                if (fingers === 1 && inWorld() && (steering || Math.abs(dx) + Math.abs(dy) > 12)) steer(dx, dy);
+            }, { passive: true });
+
+            canvas.addEventListener('touchcancel', function() {
+                touchStart = null;
+                stopSteering();
             }, { passive: true });
 
             canvas.addEventListener('touchend', function(e) {
-                var touchEndX = e.changedTouches[0].clientX;
-                var touchEndY = e.changedTouches[0].clientY;
-                var deltaX = touchEndX - touchStartX;
-                var deltaY = touchEndY - touchStartY;
-                var now = Date.now();
-
-                // Swipe detection (horizontal)
-                if (Math.abs(deltaX) > 50 && Math.abs(deltaX) > Math.abs(deltaY)) {
-                    if (deltaX > 0) {
-                        simulateArrow('right');
-                    } else {
-                        simulateArrow('left');
-                    }
+                if (!touchStart) return;
+                var dx = touchStart[2] - touchStart[0], dy = touchStart[3] - touchStart[1];
+                touchStart = null; // one gesture ends when its first finger lifts
+                if (steering) {
+                    stopSteering();
                     return;
                 }
+                if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
+                    simulateKey(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
+                    return;
+                }
+                if (fingers > 1 || Math.abs(dx) + Math.abs(dy) > 12) return;
 
-                // Double-tap detection
-                if (now - lastTap < 300) {
-                    toggleFullscreen();
+                // A single tap waits to see whether it becomes a double tap
+                var now = e.timeStamp; // when it happened, even if drawing delayed us
+                clearTimeout(tapTimer);
+                if (now - lastTap < 350) {
                     lastTap = 0;
-                    return;
+                    toggleFullscreen();
+                } else {
+                    lastTap = now;
+                    tapTimer = setTimeout(function() { simulateKey(' '); }, 350);
                 }
-                lastTap = now;
-
-                // Single tap = pause (with delay to check for double-tap)
-                setTimeout(function() {
-                    if (lastTap !== 0 && Date.now() - lastTap >= 280) {
-                        simulateSpace();
-                    }
-                }, 300);
             }, { passive: true });
 
-            // Handle fullscreen change
-            document.addEventListener('fullscreenchange', function() {
-                if (!document.fullscreenElement) {
-                    document.body.classList.remove('fullscreen');
-                }
-            });
-
-            // Auto-hide touch hint after 4 seconds
-            var touchHint = document.getElementById('touch-hint');
-            if (touchHint) {
-                setTimeout(function() {
-                    touchHint.classList.add('hidden');
-                }, 4000);
-            }
+            // Auto-hide touch hint after a few seconds
+            setTimeout(function() {
+                document.getElementById('touch-hint').classList.add('hidden');
+            }, 6000);
         })();
     </script>
     {{{ SCRIPT }}}

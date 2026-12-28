@@ -28,6 +28,8 @@
 #include "../acidwarp/image.h"
 #include "../acidwarp/palinit.h"
 #include "../acidwarp/rolnfade.h"
+#include "worlds.h"
+#include "quality.h"
 
 // Forward declarations
 void restoreOldVideoMode(void);
@@ -38,8 +40,13 @@ int paused = 0;
 int locked = 0;
 int modern_mode = 0;  // 0 = classic (original patterns), 1 = modern (RGB effects)
 int current_modern_effect = 0;
-#define NUM_MODERN_EFFECTS 10
+#define NUM_MODERN_EFFECTS (FIRST_WORLD + NUM_WORLDS)
 #define NUM_SOFTWARE_EFFECTS 6  /* effects 0-5 also run without WebGL */
+#define FIRST_WORLD 7           /* from here on: the 3D worlds, in World order */
+static const char *const effect_names[NUM_MODERN_EFFECTS] = {
+    "Plasma", "Tunnel", "Rings", "Swirl", "Mandelbrot", "Burning Ship", "Julia",
+    "Apollonian", "Mandelbulb", "Mandelbox", "Menger Sponge", "Puzzle Box", "Quaternion Julia"
+};
 #define MANDELBROT_ORBIT_LENGTH 384
 static const double mandelbrot_zoom_limits[] = {200.0, 1000.0, 10000.0};
 static int mandelbrot_depth = 0;
@@ -73,7 +80,28 @@ static MandelbrotCamera mandelbrot_camera(Uint32 elapsed_ms) {
     return camera;
 }
 
+static Flight flight;
+static double world_fade = 1.0;   /* 0 = black, 1 = fully visible */
+static double world_seconds = 0;  /* time spent in the current world */
+static int fading_out = 0;
+static int touring = 0;           /* drift from world to world */
+static int arrows_fly = 0;        /* arrow keys steer instead of changing effect */
+static int steering = 0;          /* a finger or mouse is steering */
+static double steer_x = 0, steer_y = 0;
+
+static int in_world(void) { return modern_mode && current_modern_effect >= FIRST_WORLD; }
+
+#ifdef __EMSCRIPTEN__
+EM_JS(void, show_message, (const char *text), {
+    if (window["acidwarpMessage"]) window["acidwarpMessage"](UTF8ToString(text));
+});
+#else
+static void show_message(const char *text) { printf("%s\n", text); }
+#endif
+
 static void restart_effect(void) {
+    memset(&flight, 0, sizeof(flight));
+    world_seconds = 0;
     effect_time_base = SDL_GetTicks();
     if (paused) pause_started = effect_time_base;
 }
@@ -307,9 +335,12 @@ static void init_gl_shaders(void) {
     fragment_shaders[4] = frag_mandelbrot_v1;
     fragment_shaders[5] = frag_burning_ship_v1;
     fragment_shaders[6] = frag_julia_v1;
-    fragment_shaders[7] = frag_apollonian_v1;
-    fragment_shaders[8] = frag_mandelbulb_v1;
-    fragment_shaders[9] = frag_mandelbox_v1;
+    fragment_shaders[FIRST_WORLD + WORLD_APOLLONIAN] = frag_apollonian_v1;
+    fragment_shaders[FIRST_WORLD + WORLD_MANDELBULB] = frag_mandelbulb_v1;
+    fragment_shaders[FIRST_WORLD + WORLD_MANDELBOX] = frag_mandelbox_v1;
+    fragment_shaders[FIRST_WORLD + WORLD_MENGER] = frag_menger_v1;
+    fragment_shaders[FIRST_WORLD + WORLD_PUZZLE_BOX] = frag_puzzle_box_v1;
+    fragment_shaders[FIRST_WORLD + WORLD_QUATERNION] = frag_quaternion_v1;
     
     if (emscripten_webgl_enable_extension(emscripten_webgl_get_current_context(), "OES_texture_float")) {
         mandelbrot_perturb_program = create_program(frag_mandelbrot_perturb_v1);
@@ -625,13 +656,54 @@ EM_JS(int, get_canvas_height, (), {
 });
 #endif
 
+#ifdef __EMSCRIPTEN__
+static Quality quality;
+
+/* Size the drawing buffer: classic patterns keep their own resolution, modern
+ * effects get as many pixels as the GPU can keep up with. */
+static void size_canvas(int *w, int *h) {
+    static double last_width, last_height, last_ratio;
+    static int last_effect = -1;
+    if (modern_mode) {
+        double css_width, css_height, ratio = emscripten_get_device_pixel_ratio();
+        emscripten_get_element_css_size("#canvas", &css_width, &css_height);
+        if (css_width != last_width || css_height != last_height || ratio != last_ratio || current_modern_effect != last_effect) {
+            quality_reset(&quality, css_width, css_height, ratio);
+            last_width = css_width; last_height = css_height; last_ratio = ratio;
+            last_effect = current_modern_effect;
+        }
+        *w = (int)fmax(css_width * quality.scale + 0.5, 1.0);
+        *h = (int)fmax(css_height * quality.scale + 0.5, 1.0);
+    } else {
+        *w = XMax;
+        *h = YMax;
+    }
+    int old_w, old_h;
+    emscripten_get_canvas_element_size("#canvas", &old_w, &old_h);
+    if (*w != old_w || *h != old_h) emscripten_set_canvas_element_size("#canvas", *w, *h);
+}
+
+static void set_world_uniforms(GLuint prog, double t) {
+    World world = (World)(current_modern_effect - FIRST_WORLD);
+    const Camera *cam = &flight.camera;
+    double shape[4];
+    world_shape(world, t, shape);
+    glUniform3f(glGetUniformLocation(prog, "eye"), (float)cam->eye.x, (float)cam->eye.y, (float)cam->eye.z);
+    glUniform3f(glGetUniformLocation(prog, "right"), (float)cam->right.x, (float)cam->right.y, (float)cam->right.z);
+    glUniform3f(glGetUniformLocation(prog, "up"), (float)cam->up.x, (float)cam->up.y, (float)cam->up.z);
+    glUniform3f(glGetUniformLocation(prog, "ahead"), (float)cam->ahead.x, (float)cam->ahead.y, (float)cam->ahead.z);
+    glUniform4f(glGetUniformLocation(prog, "shape"), (float)shape[0], (float)shape[1], (float)shape[2], (float)shape[3]);
+    glUniform1f(glGetUniformLocation(prog, "fade"), (float)world_fade);
+}
+#endif
+
 // Render current frame to screen
 void render_frame(void) {
 #ifdef __EMSCRIPTEN__
     /* Check if we have GL context or fell back to SDL renderer */
     if (sdl_gl_ctx && gl_initialized) {
         int w, h;
-        SDL_GetWindowSize(window, &w, &h);
+        size_canvas(&w, &h);
         glViewport(0, 0, w, h);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -673,6 +745,8 @@ void render_frame(void) {
                 glUniform1f(glGetUniformLocation(prog, "zoom"), (float)camera.zoom);
                 glUniform1i(glGetUniformLocation(prog, "max_iter"), camera.max_iter);
             }
+            
+            if (in_world()) set_world_uniforms(prog, time_sec);
             
             glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
             GLint posLoc = glGetAttribLocation(prog, "position");
@@ -754,8 +828,12 @@ static void step_effect(int step) {
 #ifdef __EMSCRIPTEN__
         if (gl_initialized) count = NUM_MODERN_EFFECTS;
 #endif
-        current_modern_effect = (current_modern_effect + step + count) % count;
+        if (touring)
+            current_modern_effect = FIRST_WORLD + (current_modern_effect - FIRST_WORLD + step + NUM_WORLDS) % NUM_WORLDS;
+        else
+            current_modern_effect = (current_modern_effect + step + count) % count;
         restart_effect();
+        show_message(effect_names[current_modern_effect]);
     } else if (current_state == STATE_LOGO_DISPLAY || current_state == STATE_LOGO_FADE) {
         SKIP = TRUE;  /* No pattern list yet: just leave the intro */
         return;
@@ -767,6 +845,80 @@ static void step_effect(int step) {
     SKIP = FALSE;  /* Don't skip, we already changed */
     if (paused) render_frame();
 }
+
+/* The 3D worlds need WebGL. Returns 0 if they are unavailable. */
+static int enter_world(void) {
+#ifdef __EMSCRIPTEN__
+    if (!gl_initialized) return 0;
+    if (!in_world()) {
+        modern_mode = 1;
+        current_modern_effect = FIRST_WORLD + WORLD_MANDELBOX;
+        restart_effect();
+    }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+static void leave_flight_modes(void) {
+    touring = arrows_fly = 0;
+}
+
+static void set_paused(int pause) {
+    if (paused == pause) return;
+    paused = pause;
+    if (paused) pause_started = SDL_GetTicks();
+    else effect_time_base += SDL_GetTicks() - pause_started;
+}
+
+#define TOUR_SECONDS 45.0
+#define FADE_SECONDS 0.7
+#define TOUR_IDLE_SECONDS 10.0      /* a tour waits this long after steering */
+#define AUTOPILOT_IDLE_SECONDS 25.0 /* then the scripted camera returns */
+
+/* Advance the current 3D world: steering, tour and fades */
+static void update_world(double dt) {
+    double t = (SDL_GetTicks() - effect_time_base) * 0.001;
+    int steer = steering;
+    double x = steer_x, y = steer_y;
+    if (arrows_fly) {
+        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        double kx = keys[SDL_SCANCODE_RIGHT] - keys[SDL_SCANCODE_LEFT];
+        double ky = keys[SDL_SCANCODE_UP] - keys[SDL_SCANCODE_DOWN];
+        if (kx != 0.0 || ky != 0.0) { steer = 1; x = kx; y = ky; }
+    }
+    flight_update(&flight, (World)(current_modern_effect - FIRST_WORLD), t, dt, steer, x, y);
+    world_seconds += dt;
+
+    int hands_off = !flight.manual || flight.idle > TOUR_IDLE_SECONDS;
+    int tour_due = touring && world_seconds > TOUR_SECONDS && hands_off;
+    int autopilot_due = flight.manual && !arrows_fly && flight.idle > AUTOPILOT_IDLE_SECONDS;
+    if (!fading_out && world_fade >= 1.0 && (tour_due || autopilot_due)) fading_out = 1;
+    if (fading_out) {
+        world_fade -= dt / FADE_SECONDS;
+        if (steer) fading_out = 0;  /* taking the controls cancels the change */
+        else if (world_fade <= 0.0) {
+            world_fade = 0.0;
+            fading_out = 0;
+            if (tour_due) step_effect(1);
+            else flight.manual = 0;
+            flight_update(&flight, (World)(current_modern_effect - FIRST_WORLD), (SDL_GetTicks() - effect_time_base) * 0.001, 0.0, 0, 0.0, 0.0);
+        }
+    } else {
+        world_fade = fmin(1.0, world_fade + dt / FADE_SECONDS);
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+/* Called by the page while a finger or mouse steers; x and y are -1..1 */
+EMSCRIPTEN_KEEPALIVE void acidwarp_steer(int active, double x, double y) {
+    steering = active;
+    steer_x = x;
+    steer_y = y;
+}
+EMSCRIPTEN_KEEPALIVE int acidwarp_in_world(void) { return in_world() && !paused; }
+#endif
 
 // Handle SDL events
 void handle_sdl_events(void) {
@@ -789,13 +941,12 @@ void handle_sdl_events(void) {
                 restoreOldVideoMode();
                 exit(0);
             } else if (key == SDLK_SPACE || key == SDLK_p) {
-                paused = !paused;
-                if (paused) pause_started = SDL_GetTicks();
-                else effect_time_base += SDL_GetTicks() - pause_started;
+                set_paused(!paused);
             } else if (key == SDLK_l) {
                 locked = !locked;
                 LOCK = locked;
             } else if (key == SDLK_f) {
+#ifndef __EMSCRIPTEN__  /* the page does this in the browser */
                 /* Toggle fullscreen */
                 Uint32 flags = SDL_GetWindowFlags(window);
                 if (flags & SDL_WINDOW_FULLSCREEN_DESKTOP) {
@@ -803,12 +954,35 @@ void handle_sdl_events(void) {
                 } else {
                     SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
                 }
+#endif
             } else if (key == SDLK_m) {
                 /* Toggle modern/classic mode */
+                leave_flight_modes();
                 modern_mode = !modern_mode;
                 if (modern_mode) restart_effect();
                 else resume_classic();
+                show_message(modern_mode ? effect_names[current_modern_effect] : "Classic");
+            } else if (key == SDLK_t) {
+                if (touring) {
+                    touring = 0;
+                    show_message("Tour off");
+                } else if (enter_world()) {
+                    touring = 1;
+                    world_seconds = 0;
+                    set_paused(0);
+                    show_message("3D tour");
+                }
+            } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                if (arrows_fly) {
+                    arrows_fly = 0;
+                    show_message("Arrows change effect");
+                } else if (enter_world()) {
+                    arrows_fly = 1;
+                    set_paused(0);
+                    show_message("Arrows fly - Enter or OK to stop");
+                }
             } else if (key == SDLK_d) {
+                leave_flight_modes();
                 modern_mode = 1;
                 current_modern_effect = 4;
                 restart_effect();
@@ -818,6 +992,7 @@ void handle_sdl_events(void) {
             } else if (key == SDLK_z) {
 #ifdef __EMSCRIPTEN__
                 if (mandelbrot_perturb_program) {
+                    leave_flight_modes();
                     mandelbrot_depth = (mandelbrot_depth + 1) % (sizeof(mandelbrot_zoom_limits) / sizeof(mandelbrot_zoom_limits[0]));
                     modern_mode = 1;
                     current_modern_effect = 4;
@@ -828,7 +1003,7 @@ void handle_sdl_events(void) {
                     printf("Mandelbrot deeper zoom requires the hybrid renderer\n");
                 }
 #endif
-            } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+            } else if ((key == SDLK_LEFT || key == SDLK_RIGHT) && !arrows_fly) {
                 step_effect(key == SDLK_RIGHT ? 1 : -1);
             }
         }
@@ -981,17 +1156,29 @@ void restoreOldVideoMode(void) {
  */
 
 void main_loop_iteration(void) {
+    static Uint32 last_tick = 0;
+    static int was_paused = 0;
+    Uint32 tick = SDL_GetTicks();
+    double frame_ms = tick - last_tick;
+    last_tick = tick;
     handle_sdl_events();
     
     if (paused) {
 #ifndef __EMSCRIPTEN__
         SDL_Delay(10);  /* in a browser this would busy-wait the page */
 #endif
+        was_paused = 1;
         return;
     }
 
     /* Modern effects animate from the clock; skip the classic pattern work */
     if (modern_mode) {
+#ifdef __EMSCRIPTEN__
+        /* Long gaps are a hidden tab, not a slow GPU */
+        if (!was_paused && frame_ms < 1000.0) quality_frame(&quality, frame_ms);
+#endif
+        was_paused = 0;
+        if (in_world()) update_world(fmin(frame_ms * 0.001, 0.25));
         render_frame();
         return;
     }
@@ -1117,11 +1304,13 @@ int main(int argc, char *argv[]) {
     RANDOMIZE();
     
     printf("Acidwarp WebGL Edition (2025)\n");
-    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Classic/Modern [D]=Mandelbrot Dive [Z]=Zoom Step [F]=Fullscreen [ESC]=Quit\n");
+    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Classic/Modern [D]=Mandelbrot Dive [T]=3D Tour [ENTER]=Fly [Z]=Zoom Step [F]=Fullscreen [ESC]=Quit\n");
     
     graphicsinit();
 
 #ifdef __EMSCRIPTEN__
+    /* The page scales the drawing buffer to this size */
+    emscripten_set_element_css_size("#canvas", XMax, YMax);
     /* Let browser control the frame rate (typically 60fps via requestAnimationFrame) */
     emscripten_set_main_loop(main_loop_iteration, 0, 1);
 #else

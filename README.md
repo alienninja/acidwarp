@@ -13,7 +13,7 @@ A mesmerizing visual effects program originally created by Noah Spurrier in 1992
 - Palette cycling and color effects
 - Faithful recreation of the DOS-era experience
 
-### Modern Mode (10 GPU-Accelerated Effects)
+### Modern Mode (13 GPU-Accelerated Effects)
 - **Plasma** - Classic plasma waves with shifting colors
 - **Tunnel** - Infinite twisting tunnel zoom
 - **Rings** - Expanding concentric rings
@@ -24,6 +24,14 @@ A mesmerizing visual effects program originally created by Noah Spurrier in 1992
 - **Apollonian** - Flight through an endless 3D lattice of spheres
 - **Mandelbulb** - Rotating, shape-shifting 3D Mandelbrot
 - **Mandelbox** - Flight through a vast 3D fractal city
+- **Menger Sponge** - Endless tunnels lit by glowing threads
+- **Puzzle Box** - Carved cube that keeps refolding into new shapes
+- **Quaternion Julia** - Liquid, morphing 3D Julia set
+
+The last six are 3D worlds you can fly through (web version): drag with a finger or
+the mouse to steer, or press `ENTER` and use the arrow keys or a TV remote. Let go
+to keep flying straight; the scripted camera returns after a while. Modern effects
+sharpen up to your screen's full resolution as far as the GPU can keep up.
 
 ## Controls
 
@@ -33,6 +41,8 @@ A mesmerizing visual effects program originally created by Noah Spurrier in 1992
 | `LEFT/RIGHT` | Previous/Next effect |
 | `M` | Toggle Classic/Modern mode |
 | `L` | Lock current pattern |
+| `T` | 3D tour: drift from world to world (web) |
+| `ENTER` | Fly the 3D worlds with the arrow keys (web) |
 | `F` | Toggle fullscreen |
 | `ESC` | Quit |
 

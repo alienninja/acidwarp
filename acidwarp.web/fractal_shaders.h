@@ -1,5 +1,6 @@
 /* Fractal fragment shaders for modern mode (WebGL 1.0 / GLSL ES 1.0).
- * All take the uniforms time (seconds) and resolution (pixels). */
+ * All take the uniforms time (seconds) and resolution (pixels). The 3D worlds
+ * also take the camera, shape and fade; each map() must match worlds.c. */
 #ifndef FRACTAL_SHADERS_H
 #define FRACTAL_SHADERS_H
 
@@ -73,14 +74,38 @@ static const char *frag_julia_v1 =
     "    gl_FragColor = vec4(color, 1.0);\n"
     "}\n";
 
-/* Ray-marched flight through an Apollonian sphere lattice */
+/* Shared by the 3D worlds: uniforms, the ray through a pixel, final color */
+#define WORLD_HEAD \
+    "precision highp float;\n" \
+    "varying vec2 uv;\n" \
+    "uniform float time;\n" \
+    "uniform vec2 resolution;\n" \
+    "uniform vec3 eye;\n" \
+    "uniform vec3 right;\n" \
+    "uniform vec3 up;\n" \
+    "uniform vec3 ahead;\n" \
+    "uniform vec4 shape;\n" \
+    "uniform float fade;\n" \
+    "vec3 view_ray(float lens) {\n" \
+    "    vec2 q = (uv - 0.5) * 2.0;\n" \
+    "    float aspect = resolution.x / resolution.y;\n" \
+    "    q.x *= aspect;\n" \
+    "    q /= min(1.0, aspect * 1.2);\n" \
+    "    return normalize(q.x * right + q.y * up + lens * ahead);\n" \
+    "}\n" \
+    "vec4 finish(vec3 color) { return vec4(sqrt(clamp(color, 0.0, 1.0)) * fade, 1.0); }\n"
+
+#define WORLD_NORMAL \
+    "vec3 normal_at(vec3 p, float e) {\n" \
+    "    vec2 d = vec2(e, 0.0);\n" \
+    "    return normalize(vec3(map(p + d.xyy) - map(p - d.xyy), map(p + d.yxy) - map(p - d.yxy), map(p + d.yyx) - map(p - d.yyx)) + 1e-9);\n" \
+    "}\n"
+
+/* Apollonian lattice: an endless hall of touching spheres */
 static const char *frag_apollonian_v1 =
-    "precision highp float;\n"
-    "varying vec2 uv;\n"
-    "uniform float time;\n"
-    "uniform vec2 resolution;\n"
+    WORLD_HEAD
     "vec4 trap;\n"
-    "float map(vec3 p, float s) {\n"
+    "float map(vec3 p) {\n"
     "    // Repeated sphere inversion of a tiled space: an endless Apollonian lattice\n"
     "    float scale = 1.0;\n"
     "    trap = vec4(1e9);\n"
@@ -88,25 +113,18 @@ static const char *frag_apollonian_v1 =
     "        p = -1.0 + 2.0 * fract(0.5 * p + 0.5);\n"
     "        float r2 = dot(p, p);\n"
     "        trap = min(trap, vec4(abs(p), r2));\n"
-    "        float k = s / r2;\n"
+    "        float k = shape.x / r2;\n"
     "        p *= k;\n"
     "        scale *= k;\n"
     "    }\n"
     "    return 0.25 * abs(p.y) / scale;\n"
     "}\n"
+    WORLD_NORMAL
     "void main() {\n"
-    "    vec2 q = (uv - 0.5) * 2.0;\n"
-    "    q.x *= resolution.x / resolution.y;\n"
-    "    float s = 1.12 + 0.10 * cos(time * 0.17);\n"
-    "    float a = time * 0.06;\n"
-    "    vec3 ro = vec3(2.8 * cos(0.1 + a * 1.3), 0.4 + 0.3 * cos(a * 1.5), 2.8 * cos(0.5 + a * 1.1));\n"
-    "    vec3 ta = vec3(1.2 * cos(1.2 + a * 1.2), 0.4 + 0.1 * cos(a), 1.2 * cos(2.0 + a * 1.4));\n"
-    "    vec3 f = normalize(ta - ro);\n"
-    "    vec3 r = normalize(cross(f, vec3(0.2 * sin(a * 2.0), 1.0, 0.0)));\n"
-    "    vec3 rd = normalize(q.x * r + q.y * cross(r, f) + 1.7 * f);\n"
+    "    vec3 ro = eye, rd = view_ray(1.7);\n"
     "    float t = 0.01, h = 0.0, steps = 0.0;\n"
     "    for (int i = 0; i < 90; i++) {\n"
-    "        h = map(ro + rd * t, s);\n"
+    "        h = map(ro + rd * t);\n"
     "        if (h < 0.0008 * t || t > 25.0) break;\n"
     "        t += h;\n"
     "        steps += 1.0;\n"
@@ -114,10 +132,9 @@ static const char *frag_apollonian_v1 =
     "    vec3 color = vec3(0.0);\n"
     "    if (t < 25.0) {\n"
     "        vec3 p = ro + rd * t;\n"
-    "        map(p, s);\n"
+    "        map(p);\n"
     "        vec4 tr = trap;\n"
-    "        vec2 e = vec2(0.0012 * t, 0.0);\n"
-    "        vec3 n = normalize(vec3(map(p + e.xyy, s) - map(p - e.xyy, s), map(p + e.yxy, s) - map(p - e.yxy, s), map(p + e.yyx, s) - map(p - e.yyx, s)) + 1e-9);\n"
+    "        vec3 n = normal_at(p, 0.0012 * t);\n"
     "        float ao = pow(clamp(tr.w * 2.0, 0.0, 1.0), 1.2);\n"
     "        vec3 base = 0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.25, 0.55) + 1.3 * tr.y + 0.6 * tr.x + time * 0.05));\n"
     "        float key = clamp(dot(n, normalize(vec3(0.6, 0.7, -0.4))), 0.0, 1.0);\n"
@@ -125,17 +142,15 @@ static const char *frag_apollonian_v1 =
     "        color *= exp(-0.12 * t);\n"
     "    }\n"
     "    color += vec3(0.1, 0.35, 0.6) * steps / 90.0 * 0.35;\n"
-    "    gl_FragColor = vec4(sqrt(clamp(color, 0.0, 1.0)), 1.0);\n"
+    "    gl_FragColor = finish(color);\n"
     "}\n";
 
-/* Ray-marched Mandelbulb with a drifting power */
+/* Mandelbulb with a drifting power */
 static const char *frag_mandelbulb_v1 =
-    "precision highp float;\n"
-    "varying vec2 uv;\n"
-    "uniform float time;\n"
-    "uniform vec2 resolution;\n"
+    WORLD_HEAD
     "float trap;\n"
-    "float map(vec3 p, float power) {\n"
+    "float map(vec3 p) {\n"
+    "    float power = shape.x;\n"
     "    vec3 z = p;\n"
     "    float dr = 1.0, r = length(z);\n"
     "    trap = 1e9;\n"
@@ -150,16 +165,9 @@ static const char *frag_mandelbulb_v1 =
     "    }\n"
     "    return 0.5 * log(max(r, 1e-6)) * r / dr;\n"
     "}\n"
+    WORLD_NORMAL
     "void main() {\n"
-    "    vec2 q = (uv - 0.5) * 2.0;\n"
-    "    q.x *= resolution.x / resolution.y;\n"
-    "    q /= min(1.0, resolution.x / resolution.y);\n"
-    "    float power = 6.5 + 2.5 * sin(time * 0.15);\n"
-    "    float a = time * 0.2, b = 0.5 * sin(time * 0.13);\n"
-    "    vec3 ro = (2.35 + 0.35 * sin(time * 0.19)) * vec3(cos(a) * cos(b), sin(b), sin(a) * cos(b));\n"
-    "    vec3 f = -normalize(ro);\n"
-    "    vec3 r = normalize(cross(f, vec3(0.0, 1.0, 0.0)));\n"
-    "    vec3 rd = normalize(q.x * r + q.y * cross(r, f) + 1.9 * f);\n"
+    "    vec3 ro = eye, rd = view_ray(1.9);\n"
     "    // Start at the bounding sphere; rays that miss it cost nothing\n"
     "    float B = dot(ro, rd), D = B * B - dot(ro, ro) + 1.7;\n"
     "    float glow = 0.0, t = 0.0;\n"
@@ -167,37 +175,34 @@ static const char *frag_mandelbulb_v1 =
     "    if (D > 0.0) {\n"
     "        float far = -B + sqrt(D);\n"
     "        t = max(0.0, -B - sqrt(D));\n"
-    "        for (int i = 0; i < 64; i++) {\n"
-    "            float h = map(ro + rd * t, power);\n"
-    "            if (h < 0.0012) { hit = true; break; }\n"
+    "        for (int i = 0; i < 80; i++) {\n"
+    "            float h = map(ro + rd * t);\n"
+    "            if (h < 0.0005 * t + 0.00002) { hit = true; break; }\n"
     "            t += h;\n"
     "            if (t > far) break;\n"
     "            glow += 1.0;\n"
     "        }\n"
     "    }\n"
-    "    vec3 color = vec3(0.02, 0.01, 0.05) * (1.5 - length(q) * 0.5);\n"
+    "    vec3 color = vec3(0.02, 0.01, 0.05) * (1.5 - length(uv - 0.5));\n"
     "    if (hit) {\n"
     "        vec3 p = ro + rd * t;\n"
     "        float tr = trap;\n"
-    "        vec2 e = vec2(0.0015, 0.0);\n"
-    "        vec3 n = normalize(vec3(map(p + e.xyy, power) - map(p - e.xyy, power), map(p + e.yxy, power) - map(p - e.yxy, power), map(p + e.yyx, power) - map(p - e.yyx, power)) + 1e-9);\n"
+    "        vec3 n = normal_at(p, 0.0006 * t + 0.00005);\n"
     "        vec3 base = 0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.3, 0.6) + tr * 1.4 + time * 0.06));\n"
-    "        float key = clamp(dot(n, normalize(vec3(0.5, 0.8, 0.3) - f * 0.6)), 0.0, 1.0);\n"
+    "        float key = clamp(dot(n, normalize(vec3(0.5, 0.8, 0.3) - ahead * 0.6)), 0.0, 1.0);\n"
     "        float rim = pow(1.0 - clamp(-dot(n, rd), 0.0, 1.0), 3.0);\n"
     "        color = base * (0.2 + key) * clamp(tr * 1.3, 0.15, 1.0) + vec3(0.4, 0.6, 1.0) * rim * 0.5;\n"
     "    }\n"
-    "    color += vec3(0.5, 0.2, 0.9) * pow(glow / 64.0, 1.5) * 0.8;\n"
-    "    gl_FragColor = vec4(sqrt(clamp(color, 0.0, 1.0)), 1.0);\n"
+    "    color += vec3(0.5, 0.2, 0.9) * pow(glow / 80.0, 1.5) * 0.8;\n"
+    "    gl_FragColor = finish(color);\n"
     "}\n";
 
-/* Ray-marched flight through the inside of a Mandelbox */
+/* The inside of a Mandelbox */
 static const char *frag_mandelbox_v1 =
-    "precision highp float;\n"
-    "varying vec2 uv;\n"
-    "uniform float time;\n"
-    "uniform vec2 resolution;\n"
+    WORLD_HEAD
     "vec3 trap;\n"
-    "float map(vec3 p, float s) {\n"
+    "float map(vec3 p) {\n"
+    "    float s = shape.x;\n"
     "    // Fold space like a box, then like a sphere, then scale it up; repeat\n"
     "    vec3 z = p;\n"
     "    float dr = 1.0;\n"
@@ -212,25 +217,14 @@ static const char *frag_mandelbox_v1 =
     "    }\n"
     "    return (length(z) - 2.0) / dr;\n"
     "}\n"
+    WORLD_NORMAL
     "void main() {\n"
-    "    vec2 q = (uv - 0.5) * 2.0;\n"
-    "    q.x *= resolution.x / resolution.y;\n"
-    "    q /= min(1.0, resolution.x / resolution.y * 1.2);\n"
-    "    // Fly back and forth along the open corridor at x = y = 1, starting each turn\n"
-    "    // early so the view stays on the city. The scale stays near 3, where the corridor is widest.\n"
-    "    float s = 2.95 + 0.05 * sin(time * 0.07);\n"
-    "    float a = 0.6 + time * 0.07;\n"
-    "    vec3 ro = vec3(1.0 + 0.07 * sin(time * 0.23), 1.0 + 0.07 * cos(time * 0.19), 3.1 * cos(a));\n"
-    "    float yaw = a + 2.0708 + 0.45 * sin(2.0 * a + 1.0) + 0.25 * sin(time * 0.21);\n"
-    "    float pitch = 0.25 * sin(time * 0.16);\n"
-    "    vec3 f = vec3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));\n"
-    "    vec3 r = normalize(cross(f, vec3(0.25 * sin(time * 0.09), 1.0, 0.0)));\n"
-    "    vec3 rd = normalize(q.x * r + q.y * cross(r, f) + 1.4 * f);\n"
+    "    vec3 ro = eye, rd = view_ray(1.4);\n"
     "    float t = 0.0, steps = 0.0;\n"
     "    bool hit = false;\n"
     "    for (int i = 0; i < 100; i++) {\n"
-    "        float h = map(ro + rd * t, s);\n"
-    "        if (h < 0.0012 * t + 0.0002) { hit = true; break; }\n"
+    "        float h = map(ro + rd * t);\n"
+    "        if (h < 0.0012 * t + 0.00005) { hit = true; break; }\n"
     "        t += h * 0.95;\n"
     "        steps += 1.0;\n"
     "        if (t > 30.0) break;\n"
@@ -239,10 +233,9 @@ static const char *frag_mandelbox_v1 =
     "    vec3 color = fog;\n"
     "    if (hit) {\n"
     "        vec3 p = ro + rd * t;\n"
-    "        map(p, s);\n"
+    "        map(p);\n"
     "        vec3 tr = trap;\n"
-    "        vec2 e = vec2(0.0012 * t + 0.0003, 0.0);\n"
-    "        vec3 n = normalize(vec3(map(p + e.xyy, s) - map(p - e.xyy, s), map(p + e.yxy, s) - map(p - e.yxy, s), map(p + e.yyx, s) - map(p - e.yyx, s)) + 1e-9);\n"
+    "        vec3 n = normal_at(p, 0.0012 * t + 0.0001);\n"
     "        vec3 base = 0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.2, 0.45) + 0.55 * sqrt(tr.z) + 0.5 * tr.x + time * 0.04));\n"
     "        base = mix(base, vec3(1.0, 0.75, 0.35), 0.5 * exp(-tr.y * 12.0));\n"
     "        float key = clamp(dot(n, normalize(vec3(0.5, 0.8, -0.3))), 0.0, 1.0);\n"
@@ -252,7 +245,166 @@ static const char *frag_mandelbox_v1 =
     "        color = mix(fog, color, exp(-0.13 * t));\n"
     "    }\n"
     "    color += vec3(0.15, 0.5, 0.9) * pow(steps / 100.0, 2.0) * 0.25;\n"
-    "    gl_FragColor = vec4(sqrt(clamp(color, 0.0, 1.0)), 1.0);\n"
+    "    gl_FragColor = finish(color);\n"
+    "}\n";
+
+/* Endless Menger sponge lit by glowing threads */
+static const char *frag_menger_v1 =
+    WORLD_HEAD
+    "vec2 trap;\n"
+    "float map(vec3 p) {\n"
+    "    // Every cube loses a cross-shaped tunnel; every remaining cube does too\n"
+    "    float d = -1e9, scale = 1.0;\n"
+    "    trap = vec2(0.0);\n"
+    "    for (int i = 0; i < 5; i++) {\n"
+    "        vec3 a = abs(1.0 - 3.0 * abs(mod(p * scale, 2.0) - 1.0));\n"
+    "        scale *= 3.0;\n"
+    "        float c = (min(max(a.x, a.y), min(max(a.y, a.z), max(a.z, a.x))) - 1.0) / scale;\n"
+    "        if (c > d) { d = c; trap = vec2(float(i), min(a.x, min(a.y, a.z))); }\n"
+    "    }\n"
+    "    return d;\n"
+    "}\n"
+    WORLD_NORMAL
+    "void main() {\n"
+    "    vec3 ro = eye, rd = view_ray(1.2);\n"
+    "    float t = 0.0, steps = 0.0, glow = 0.0;\n"
+    "    bool hit = false;\n"
+    "    for (int i = 0; i < 90; i++) {\n"
+    "        vec3 p = ro + rd * t;\n"
+    "        float h = map(p);\n"
+    "        if (h < 0.0008 * t + 0.00005) { hit = true; break; }\n"
+    "        // Light threads run down the middle of the main tunnels\n"
+    "        vec3 w = abs(mod(p + 1.0, 2.0) - 1.0);\n"
+    "        float thread = min(length(w.xy), min(length(w.yz), length(w.zx)));\n"
+    "        glow += h * exp(-t * 0.12) * 0.012 / (0.012 + thread * thread * 4.0);\n"
+    "        t += h;\n"
+    "        steps += 1.0;\n"
+    "        if (t > 26.0) break;\n"
+    "    }\n"
+    "    vec3 lamp = 0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.33, 0.6) + time * 0.03 + t * 0.03));\n"
+    "    vec3 color = vec3(0.0);\n"
+    "    if (hit) {\n"
+    "        vec3 p = ro + rd * t;\n"
+    "        map(p);\n"
+    "        vec2 tr = trap;\n"
+    "        vec3 n = normal_at(p, 0.0008 * t + 0.0001);\n"
+    "        vec3 w = mod(p + 1.0, 2.0) - 1.0;\n"
+    "        vec3 base = 0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.15, 0.35) + tr.x * 0.21 + 0.12 * dot(abs(n), vec3(1.0, 2.0, 3.0)) + time * 0.025));\n"
+    "        float light = clamp(dot(n, -normalize(w)), 0.0, 1.0) / (0.4 + 2.0 * dot(w, w));\n"
+    "        float ao = 1.0 - 0.8 * steps / 90.0;\n"
+    "        color = base * (0.10 + 0.9 * light + 0.35 * clamp(-dot(n, rd), 0.0, 1.0)) * ao * ao;\n"
+    "        color += lamp * 0.3 * smoothstep(0.85, 1.0, tr.y) * light;\n"
+    "        color *= exp(-0.10 * t);\n"
+    "    }\n"
+    "    color += lamp * glow * 0.9;\n"
+    "    gl_FragColor = finish(color);\n"
+    "}\n";
+
+/* A carved cube that keeps refolding */
+static const char *frag_puzzle_box_v1 =
+    WORLD_HEAD
+    "vec4 trap;\n"
+    "float map(vec3 p) {\n"
+    "    // A kaleidoscope: mirror into one corner, twist, zoom in, repeat\n"
+    "    float ca = cos(shape.x), sa = sin(shape.x), cb = cos(shape.y), sb = sin(shape.y);\n"
+    "    float scale = 1.0;\n"
+    "    trap = vec4(1e9);\n"
+    "    for (int i = 0; i < 6; i++) {\n"
+    "        p = abs(p);\n"
+    "        if (p.x < p.y) p.xy = p.yx;\n"
+    "        if (p.x < p.z) p.xz = p.zx;\n"
+    "        if (p.y < p.z) p.yz = p.zy;\n"
+    "        p.xy = vec2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);\n"
+    "        p.yz = vec2(cb * p.y - sb * p.z, sb * p.y + cb * p.z);\n"
+    "        p.z = 1.0 / 3.0 - abs(p.z - 1.0 / 3.0);\n"
+    "        p = p * 3.0 - vec3(2.0, 2.0, 0.0);\n"
+    "        scale *= 3.0;\n"
+    "        if (i < 4) trap = min(trap, vec4(abs(p), dot(p, p)));\n"
+    "    }\n"
+    "    vec3 q = abs(p) - 1.0;\n"
+    "    return (length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0)) / scale;\n"
+    "}\n"
+    WORLD_NORMAL
+    "void main() {\n"
+    "    vec3 ro = eye, rd = view_ray(1.8);\n"
+    "    float t = 0.0, steps = 0.0;\n"
+    "    bool hit = false;\n"
+    "    for (int i = 0; i < 90; i++) {\n"
+    "        float h = map(ro + rd * t);\n"
+    "        if (h < 0.0007 * t + 0.00005) { hit = true; break; }\n"
+    "        t += h;\n"
+    "        steps += 1.0;\n"
+    "        if (t > 10.0) break;\n"
+    "    }\n"
+    "    vec3 color = mix(vec3(0.0, 0.02, 0.05), vec3(0.03, 0.10, 0.18), 0.5 + 0.5 * rd.y);\n"
+    "    if (hit) {\n"
+    "        vec3 p = ro + rd * t;\n"
+    "        map(p);\n"
+    "        vec4 tr = trap;\n"
+    "        vec3 n = normal_at(p, 0.0007 * t + 0.0001);\n"
+    "        vec3 l = normalize(vec3(0.4, 0.8, 0.2) - ahead * 0.7);\n"
+    "        vec3 base = 0.5 + 0.5 * cos(6.2832 * (vec3(0.55, 0.7, 0.9) + 0.5 * sqrt(tr.w) + 0.35 * tr.x + time * 0.035));\n"
+    "        float fresnel = pow(1.0 - clamp(-dot(n, rd), 0.0, 1.0), 4.0);\n"
+    "        float shine = pow(clamp(dot(reflect(rd, n), l), 0.0, 1.0), 30.0);\n"
+    "        float ao = 1.0 - 0.8 * steps / 90.0;\n"
+    "        color = (base * (0.12 + 0.95 * clamp(dot(n, l), 0.0, 1.0)) + vec3(0.5, 0.8, 1.0) * (0.45 * fresnel + 0.7 * shine)) * ao * ao;\n"
+    "    }\n"
+    "    color += vec3(0.1, 0.5, 0.8) * pow(steps / 90.0, 2.0) * 0.7;\n"
+    "    gl_FragColor = finish(color);\n"
+    "}\n";
+
+/* Quaternion Julia set: liquid, morphing blobs */
+static const char *frag_quaternion_v1 =
+    WORLD_HEAD
+    "vec4 trap;\n"
+    "float map(vec3 p) {\n"
+    "    // The Julia set again, but iterated with four-dimensional numbers\n"
+    "    vec4 z = vec4(p, 0.0);\n"
+    "    float m = dot(z, z), dz = 1.0;\n"
+    "    trap = vec4(abs(z.xyz), m);\n"
+    "    for (int i = 0; i < 11; i++) {\n"
+    "        if (m > 256.0) break;\n"
+    "        dz *= 4.0 * m;\n"
+    "        z = vec4(z.x * z.x - dot(z.yzw, z.yzw), 2.0 * z.x * z.yzw) + shape;\n"
+    "        m = dot(z, z);\n"
+    "        trap = min(trap, vec4(abs(z.xyz), m));\n"
+    "    }\n"
+    "    return m > 1.0 ? 0.25 * log(m) * sqrt(m / dz) : 0.0;\n"
+    "}\n"
+    WORLD_NORMAL
+    "void main() {\n"
+    "    vec3 ro = eye, rd = view_ray(1.9);\n"
+    "    float t = 0.0, steps = 0.0;\n"
+    "    bool hit = false;\n"
+    "    float B = dot(ro, rd), D = B * B - dot(ro, ro) + 2.6;\n"
+    "    if (D > 0.0) {\n"
+    "        float far = -B + sqrt(D);\n"
+    "        t = max(0.0, -B - sqrt(D));\n"
+    "        for (int i = 0; i < 100; i++) {\n"
+    "            float h = map(ro + rd * t);\n"
+    "            if (h < 0.0006 * t + 0.00003) { hit = true; break; }\n"
+    "            t += h;\n"
+    "            steps += 1.0;\n"
+    "            if (t > far) break;\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 color = mix(vec3(0.05, 0.0, 0.04), vec3(0.16, 0.04, 0.10), 0.5 + 0.5 * rd.y);\n"
+    "    if (hit) {\n"
+    "        vec3 p = ro + rd * t;\n"
+    "        map(p);\n"
+    "        vec4 tr = trap;\n"
+    "        vec3 n = normal_at(p, 0.0008 * t + 0.0001);\n"
+    "        vec3 l = normalize(vec3(0.5, 0.8, 0.2) - ahead * 0.6);\n"
+    "        vec3 r = reflect(rd, n);\n"
+    "        vec3 base = 0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.12, 0.28) + 0.9 * sqrt(tr.w) + 0.8 * tr.y + time * 0.04));\n"
+    "        // Wet look: tight highlight, soft sky reflection\n"
+    "        float fresnel = 0.06 + 0.94 * pow(1.0 - clamp(-dot(n, rd), 0.0, 1.0), 5.0);\n"
+    "        vec3 sky = mix(vec3(0.5, 0.1, 0.35), vec3(0.5, 0.8, 1.0), smoothstep(-0.4, 0.8, r.y));\n"
+    "        color = base * (0.12 + 0.9 * clamp(dot(n, l), 0.0, 1.0)) * clamp(0.3 + 1.6 * tr.w, 0.0, 1.0);\n"
+    "        color += sky * fresnel + vec3(1.0) * pow(clamp(dot(r, l), 0.0, 1.0), 60.0) * 0.8;\n"
+    "    }\n"
+    "    color += vec3(0.9, 0.3, 0.5) * pow(steps / 100.0, 2.0) * 0.5;\n"
+    "    gl_FragColor = finish(color);\n"
     "}\n";
 
 #endif
