@@ -1,9 +1,9 @@
 /* Bit_Map Image Uncompressor (C)Copyright 1992 by Noah Spurrier	*/
 
 #include <stdlib.h>
+#include <string.h>
 #include "handy.h"
 #include "bit_map.h"
-#include "warp_text.h"
 
 /* Bit Map is 2 Bits per pixel, with 4 pixels per byte. The 4 pixels are
  * in a horizontal row. I.e. 1234 NOT 1 NOR 4
@@ -50,7 +50,7 @@ UCHAR TITLE_DATA [(X_TITLE * Y_TITLE / 4)] =
 	170,170,170,  0,  0,  1,106,170,255,255,255,255,255,255,255,255,146,170,170,170,
 	170,170,168,  0,  0, 22,170,175,255,255,255,255,255,255,255,255,228,170,170,170,
 	170,170,160,  0,  0, 90,170,191,255,255,255,255,255,255,255,255,254,170,170,170,
-	170,170,160,  0,  1,106,170,255,255,255,255,170,255,255,255,255,255,254,170,170,
+	170,170,160,  0,  1,106,170,255,255,255,255,255,255,255,255,255,255,170,170,170,
 	170,170,160,  0,  5,106,170,255,255,255,255,255,255,255,255,255,255,234,170,170,
 	170,170,160,  0,  5,106,170,255,255,255,255,255,255,255,255,255,255,234,170,170,
 	170,170,160,  0,  5, 90,170,255,255,255,255,255,255,255,255,255,255,234,170,170,
@@ -62,7 +62,7 @@ UCHAR TITLE_DATA [(X_TITLE * Y_TITLE / 4)] =
 	170,170,160,  0,  1, 80, 85, 85, 21, 85, 90,191,253, 85, 69,255,232,170,170,170,
 	170,170,134,144,  5, 85, 85, 80,  2,149,106,191,254,149,  0, 90,170,170,170,170,
 	170,170,  6, 96, 21, 90,149,104, 10,191,170,191,255,175, 66,165,170,250,170,170,
-	170,170,  6,  0, 21,106,170,255,170,191,255,234,170,170,255,234,170,170,
+	170,170,  6,  0, 21,106,170,170,170,255,170,191,255,234,170,170,255,234,170,170,
 	170,170,  8, 36, 21,106,191,255,255,255,170,255,255,255,255,255,254,170,170,170,
 	170,170,138,170,  5, 90,255,255,255,255,170,255,255,255,255,255,254,170,170,170,
 	170,170,138,  2,  0, 90,191,255,255,255,171,255,255,255,255,255,254,170,170,170,
@@ -115,116 +115,28 @@ UCHAR TITLE_DATA [(X_TITLE * Y_TITLE / 4)] =
 };
 
 
-/* This function assumes that the colors 0, 9, 17, and 25 will be
- * appropriate for the current palette. See 'switch (bits)' below.
+/* Draws the bitmap centered in an xmax * ymax buffer, at the largest whole-number
+ * scale that fits; the rest of the buffer is cleared to color 0. Each 2-bit pixel selects one of four bands
+ * of the palette's white ramp (192-223), dithered with a little noise.
  */
-
 void bit_map_uncompress (UCHAR *buf_graf, UCHAR *bit_data, int x_map, int y_map, int xmax, int ymax)
 {
-	int x, y, tx, ty;
+	static const UCHAR band[4] = { 192 + 0, 192 + 9, 192 + 17, 192 + 25 };
+	int scale = MIN(xmax / x_map, ymax / y_map);
+	int beg_x = (xmax - scale * x_map) / 2;
+	int beg_y = (ymax - scale * y_map) / 2;
+	int x, y;
 
-	int beg_x, beg_y, end_x, end_y;
+	memset (buf_graf, 0, (size_t)xmax * ymax);
 
-	int bits2;
-
-	beg_x = (xmax - 2 * x_map) / 2;
-	beg_y = (ymax - 2 * y_map) / 2;
-	end_x = 2 * x_map + beg_x;
-	end_y = 2 * y_map + beg_y;
-
-	if (beg_x < 0 || beg_y < 0 || end_x >= xmax || end_y >= ymax)
-		return;
-
-	for (y = beg_y; y < end_y; y += 2)
+	for (y = 0; y < scale * y_map; ++y)
 	{
-		for (x = beg_x; x < end_x; x += 2)
+		for (x = 0; x < scale * x_map; ++x)
 		{
-			tx = (x - beg_x) / 2;
-			ty = (y - beg_y) / 2;
+			int pixel = x_map * (y / scale) + x / scale;
+			int bits2 = (bit_data[pixel / 4] >> (6 - 2 * (pixel % 4))) & 3;
 
-			bits2 = *(bit_data + ((x_map * ty + tx) / 4) );
-
-			switch ((x_map * ty + tx) % 4)
-			{
-				case 0:
-					bits2  &= 0xc0;
-					bits2 >>= 6;
-				break;
-
-				case 1:
-					bits2  &= 0x30;
-					bits2 >>= 4;
-				break;
-
-				case 2:
-					bits2  &= 0x0c;
-					bits2 >>= 2;
-				break;
-
-				case 3:
-					bits2  &= 0x03;
-				break;
-			}
-
-			switch (bits2)
-			{
-/*       	case 0 :
-          writePixel(x,   y,   RANDOM(8) + 192 + 0);
-          writePixel(x+1, y,   RANDOM(8) + 192 + 0);
-          writePixel(x,   y+1, RANDOM(8) + 192 + 0);
-          writePixel(x+1, y+1, RANDOM(8) + 192 + 0);
-				break;
-
-				case 1 :
-          writePixel(x,   y,   RANDOM(8) + 192 + 9);
-          writePixel(x+1, y,   RANDOM(8) + 192 + 9);
-          writePixel(x,   y+1, RANDOM(8) + 192 + 9);
-          writePixel(x+1, y+1, RANDOM(8) + 192 + 9);
-				break;
-
-				case 2 :
-          writePixel(x,   y,   RANDOM(8) + 192 + 17);
-          writePixel(x+1, y,   RANDOM(8) + 192 + 17);
-          writePixel(x,   y+1, RANDOM(8) + 192 + 17);
-          writePixel(x+1, y+1, RANDOM(8) + 192 + 17);
-				break;
-
-				case 3 :
-          writePixel(x,   y,   RANDOM(8) + 192 + 25);
-          writePixel(x+1, y,   RANDOM(8) + 192 + 25);
-          writePixel(x,   y+1, RANDOM(8) + 192 + 25);
-          writePixel(x+1, y+1, RANDOM(8) + 192 + 25);
-				break;
-			}
-*/
-				case 0 :
-          *(buf_graf + xmax * (y+0) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 0;
-          *(buf_graf + xmax * (y+1) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 0;
-          *(buf_graf + xmax * (y+0) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 0;
-          *(buf_graf + xmax * (y+1) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 0;
-				break;
-
-				case 1 :
-          *(buf_graf + xmax * (y+0) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 9;
-          *(buf_graf + xmax * (y+1) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 9;
-          *(buf_graf + xmax * (y+0) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 9;
-          *(buf_graf + xmax * (y+1) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 9;
-				break;
-
-				case 2 :
-          *(buf_graf + xmax * (y+0) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 17;
-          *(buf_graf + xmax * (y+1) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 17;
-          *(buf_graf + xmax * (y+0) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 17;
-          *(buf_graf + xmax * (y+1) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 17;
-				break;
-
-				case 3 :
-          *(buf_graf + xmax * (y+0) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 25;
-          *(buf_graf + xmax * (y+1) + (x+0)) = (UCHAR)RANDOM(8) + 192 + 25;
-          *(buf_graf + xmax * (y+0) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 25;
-          *(buf_graf + xmax * (y+1) + (x+1)) = (UCHAR)RANDOM(8) + 192 + 25;
-				break;
-			}
+			buf_graf[xmax * (beg_y + y) + beg_x + x] = band[bits2] + RANDOM(8);
 		}
 	}
 }

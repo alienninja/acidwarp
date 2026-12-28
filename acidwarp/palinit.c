@@ -29,8 +29,6 @@ void initPalArray (UCHAR *palArray, int pal_type)
         case RGBW_LIGHTNING_PAL:
               init_rgbw_palArray (palArray);
               add_sparkles_to_palette (palArray, 9);
-              init_w_palArray (palArray);
-              add_sparkles_to_palette (palArray, 9);
             break;
         case W_HALF_LIGHTNING_PAL:
                       init_w_half_palArray (palArray);

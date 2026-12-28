@@ -12,6 +12,6 @@ void renderer_gl_fill_modern_effect();
 void renderer_gl_present();
 void renderer_gl_mainloop();
 void renderer_gl_cleanup();
-void renderer_gl_show_intro_texture(const uint32_t *rgba_buffer, int width, int height, int display_ms);
+void renderer_gl_show_intro(const uint8_t *image, uint8_t *palette, int width, int height, int display_ms);
 
 #endif // RENDERER_GL_H

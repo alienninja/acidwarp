@@ -170,11 +170,11 @@
             }
             .touch-controls {
                 display: flex;
-                gap: 6px;
+                gap: 4px;
                 padding: 12px 8px;
             }
             .touch-btn {
-                padding: 10px;
+                padding: 8px;
             }
             .touch-hint {
                 display: block;
@@ -217,6 +217,8 @@
     <div class="controls">
         <kbd>M</kbd> Toggle Mode &nbsp;
         <kbd>D</kbd> Mandelbrot Dive &nbsp;
+        <kbd>R</kbd> Compare Renderers &nbsp;
+        <kbd>Z</kbd> Zoom Step &nbsp;
         <kbd>←</kbd><kbd>→</kbd> Prev/Next &nbsp;
         <kbd>SPACE</kbd> Pause &nbsp;
         <kbd>L</kbd> Lock &nbsp;
@@ -235,6 +237,7 @@
         <button class="touch-btn" id="btn-prev">◀</button>
         <button class="touch-btn" id="btn-mode">M</button>
         <button class="touch-btn" id="btn-dive">D</button>
+        <button class="touch-btn" id="btn-depth">Z</button>
         <button class="touch-btn" id="btn-pause">⏸</button>
         <button class="touch-btn" id="btn-lock">🔒</button>
         <button class="touch-btn" id="btn-next">▶</button>
@@ -290,56 +293,39 @@
             var touchStartX = 0;
             var touchStartY = 0;
             var lastTap = 0;
-            var isFullscreen = false;
 
-            function simulateKey(key) {
-                var keyCode = key.toUpperCase().charCodeAt(0);
-                var event = new KeyboardEvent('keydown', {
-                    key: key,
-                    code: 'Key' + key.toUpperCase(),
-                    keyCode: keyCode,
-                    which: keyCode,
-                    bubbles: true,
-                    cancelable: true
+            // SDL listens on window, so dispatch once and let the event bubble up.
+            // The keyup matters: without it SDL treats later presses as key repeats.
+            function simulateKey(key, code, keyCode) {
+                ['keydown', 'keyup'].forEach(function(type) {
+                    canvas.dispatchEvent(new KeyboardEvent(type, {
+                        key: key,
+                        code: code || 'Key' + key.toUpperCase(),
+                        keyCode: keyCode || key.toUpperCase().charCodeAt(0),
+                        which: keyCode || key.toUpperCase().charCodeAt(0),
+                        bubbles: true,
+                        cancelable: true
+                    }));
                 });
-                window.dispatchEvent(event);
-                document.dispatchEvent(event);
-                canvas.dispatchEvent(event);
             }
 
             function simulateArrow(direction) {
-                var keyCode = direction === 'left' ? 37 : 39;
-                var event = new KeyboardEvent('keydown', {
-                    key: 'Arrow' + (direction === 'left' ? 'Left' : 'Right'),
-                    code: 'Arrow' + (direction === 'left' ? 'Left' : 'Right'),
-                    keyCode: keyCode,
-                    which: keyCode,
-                    bubbles: true
-                });
-                canvas.dispatchEvent(event);
+                if (direction === 'left') simulateKey('ArrowLeft', 'ArrowLeft', 37);
+                else simulateKey('ArrowRight', 'ArrowRight', 39);
             }
 
             function simulateSpace() {
-                var event = new KeyboardEvent('keydown', {
-                    key: ' ',
-                    code: 'Space',
-                    keyCode: 32,
-                    which: 32,
-                    bubbles: true
-                });
-                canvas.dispatchEvent(event);
+                simulateKey(' ', 'Space', 32);
             }
 
             function toggleFullscreen() {
                 if (!document.fullscreenElement) {
                     document.documentElement.requestFullscreen().then(function() {
                         document.body.classList.add('fullscreen');
-                        isFullscreen = true;
                     }).catch(function() {});
                 } else {
                     document.exitFullscreen().then(function() {
                         document.body.classList.remove('fullscreen');
-                        isFullscreen = false;
                     }).catch(function() {});
                 }
             }
@@ -356,6 +342,9 @@
             });
             document.getElementById('btn-dive').addEventListener('click', function() {
                 simulateKey('d');
+            });
+            document.getElementById('btn-depth').addEventListener('click', function() {
+                simulateKey('z');
             });
             document.getElementById('btn-pause').addEventListener('click', function() {
                 simulateSpace();
@@ -407,7 +396,6 @@
             document.addEventListener('fullscreenchange', function() {
                 if (!document.fullscreenElement) {
                     document.body.classList.remove('fullscreen');
-                    isFullscreen = false;
                 }
             });
 

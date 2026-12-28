@@ -8,6 +8,7 @@ echo "Building Acidwarp for WebGL..."
 
 emcc acidwarp.c \
     ../acidwarp/bit_map.c \
+    ../acidwarp/image.c \
     ../acidwarp/lut.c \
     ../acidwarp/palinit.c \
     ../acidwarp/rolnfade.c \

@@ -7,6 +7,7 @@ set(CMAKE_C_STANDARD 99)
 set(SOURCES
     acidwarp.c
     bit_map.c
+    image.c
     lut.c
     palinit.c
     rolnfade.c

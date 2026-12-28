@@ -24,6 +24,7 @@
 #include "../acidwarp/acidwarp.h"
 #include "../acidwarp/lut.h"
 #include "../acidwarp/bit_map.h"
+#include "../acidwarp/image.h"
 #include "../acidwarp/palinit.h"
 #include "../acidwarp/rolnfade.h"
 
@@ -37,8 +38,12 @@ int locked = 0;
 int modern_mode = 0;  // 0 = classic (original patterns), 1 = modern (RGB effects)
 int current_modern_effect = 0;
 #define NUM_MODERN_EFFECTS 6
+#define MANDELBROT_ORBIT_LENGTH 384
+static const double mandelbrot_zoom_limits[] = {200.0, 1000.0, 10000.0};
+static int mandelbrot_depth = 0;
 static Uint32 effect_time_base = 0;  // For animated effects
 static Uint32 pause_started = 0;
+static int use_mandelbrot_perturbation = 1;
 
 typedef struct {
     double center_x, center_y, zoom;
@@ -55,7 +60,7 @@ static MandelbrotCamera mandelbrot_camera(Uint32 elapsed_ms) {
     const double target_y = 0.1318259042053120;
     double t = (elapsed_ms % 54000) * 0.001;
     double depth = t < 42.0 ? mandelbrot_smoothstep(t / 42.0) : mandelbrot_smoothstep((54.0 - t) / 12.0);
-    double log_zoom = depth * log(200.0);
+    double log_zoom = depth * log(mandelbrot_zoom_limits[mandelbrot_depth]);
     double approach = mandelbrot_smoothstep(log_zoom / log(12.0));
     MandelbrotCamera camera = {
         -0.5 + (target_x + 0.5) * approach,
@@ -71,6 +76,22 @@ static void restart_effect(void) {
     if (paused) pause_started = effect_time_base;
 }
 
+static int mandelbrot_reference_orbit(MandelbrotCamera camera, float orbit[MANDELBROT_ORBIT_LENGTH][4]) {
+    double x = 0.0, y = 0.0;
+    for (int i = 0; i < camera.max_iter; ++i) {
+        double next_x = x * x - y * y + camera.center_x;
+        double next_y = 2.0 * x * y + camera.center_y;
+        orbit[i][0] = (float)x;
+        orbit[i][1] = (float)y;
+        orbit[i][2] = (float)next_x;
+        orbit[i][3] = (float)next_y;
+        x = next_x;
+        y = next_y;
+        if (!isfinite(x) || !isfinite(y) || (x * x + y * y > 4.0 && i + 1 < camera.max_iter)) return 0;
+    }
+    return 1;
+}
+
 // Classic mode frame timing - original uses usleep(30000) = 30ms between frames
 // At 60fps we get ~16.6ms per frame, so we skip frames to match original speed
 static Uint32 last_classic_frame_time = 0;
@@ -80,6 +101,9 @@ static Uint32 last_classic_frame_time = 0;
 #ifdef __EMSCRIPTEN__
 static GLuint gl_vbo = 0;
 static int gl_initialized = 0;
+static GLuint mandelbrot_perturb_program = 0;
+static GLuint mandelbrot_orbit_texture = 0;
+static float mandelbrot_orbit[MANDELBROT_ORBIT_LENGTH][4];
 
 // Classic mode texture rendering
 static GLuint classic_texture = 0;
@@ -187,10 +211,46 @@ static const char *frag_mandelbrot_v1 =
     "    vec2 c = center + p * (1.5 / zoom);\n"
     "    vec2 z = vec2(0.0);\n"
     "    int iter = 0;\n"
-    "    for (int i = 0; i < 280; i++) {\n"
+    "    for (int i = 0; i < 384; i++) {\n"
     "        if (i >= max_iter) break;\n"
     "        z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c;\n"
     "        if (dot(z, z) > 4.0) { iter = i + 1; break; }\n"
+    "    }\n"
+    "    if (iter == 0) { gl_FragColor = vec4(0.015, 0.025, 0.07, 1.0); return; }\n"
+    "    float mu = float(iter) + 1.0 - log2(log2(length(z)));\n"
+    "    float t = mod(mu * 0.025 + time * 0.045, 1.0);\n"
+    "    vec3 a = vec3(0.1, 0.2, 0.8);\n"
+    "    vec3 b = vec3(0.9, 0.8, 0.2);\n"
+    "    vec3 d = vec3(0.8, 0.1, 0.2);\n"
+    "    vec3 color = t < 0.5 ? mix(a, b, t * 2.0) : mix(b, d, (t - 0.5) * 2.0);\n"
+    "    gl_FragColor = vec4(color, 1.0);\n"
+    "}\n";
+
+static const char *frag_mandelbrot_perturb_v1 =
+    "precision highp float;\n"
+    "varying vec2 uv;\n"
+    "uniform float time;\n"
+    "uniform vec2 resolution;\n"
+    "uniform float zoom;\n"
+    "uniform int max_iter;\n"
+    "uniform sampler2D reference_orbit;\n"
+    "void main() {\n"
+    "    vec2 dc = (uv - 0.5) * 2.0;\n"
+    "    dc.x *= resolution.x / resolution.y;\n"
+    "    dc *= 1.5 / zoom;\n"
+    "    vec2 dz = vec2(0.0);\n"
+    "    vec2 z = vec2(0.0);\n"
+    "    int iter = 0;\n"
+    "    int reference_index = 0;\n"
+    "    for (int i = 0; i < 384; i++) {\n"
+    "        if (i >= max_iter) break;\n"
+    "        vec4 reference = texture2D(reference_orbit, vec2((float(reference_index) + 0.5) / 384.0, 0.5));\n"
+    "        dz = vec2(2.0 * (reference.x * dz.x - reference.y * dz.y) + dz.x * dz.x - dz.y * dz.y + dc.x,\n"
+    "                  2.0 * (reference.x * dz.y + reference.y * dz.x + dz.x * dz.y) + dc.y);\n"
+    "        z = reference.zw + dz;\n"
+    "        if (dot(z, z) > 4.0) { iter = i + 1; break; }\n"
+    "        reference_index += 1;\n"
+    "        if (dot(z, z) < dot(dz, dz)) { dz = z; reference_index = 0; }\n"
     "    }\n"
     "    if (iter == 0) { gl_FragColor = vec4(0.015, 0.025, 0.07, 1.0); return; }\n"
     "    float mu = float(iter) + 1.0 - log2(log2(length(z)));\n"
@@ -279,6 +339,40 @@ static void init_gl_shaders(void) {
     for (int i = 0; i < NUM_MODERN_EFFECTS; i++) {
         shader_programs[i] = create_program(fragment_shaders[i]);
     }
+    if (emscripten_webgl_enable_extension(emscripten_webgl_get_current_context(), "OES_texture_float")) {
+        mandelbrot_perturb_program = create_program(frag_mandelbrot_perturb_v1);
+        GLint linked = 0;
+        glGetProgramiv(mandelbrot_perturb_program, GL_LINK_STATUS, &linked);
+        if (linked) {
+            glGenTextures(1, &mandelbrot_orbit_texture);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, mandelbrot_orbit_texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, MANDELBROT_ORBIT_LENGTH, 1, 0, GL_RGBA, GL_FLOAT, NULL);
+            GLenum texture_error = glGetError();
+            if (texture_error != GL_NO_ERROR) {
+                printf("Mandelbrot float orbit texture allocation failed: 0x%x\n", texture_error);
+                glDeleteTextures(1, &mandelbrot_orbit_texture);
+                mandelbrot_orbit_texture = 0;
+            }
+            glActiveTexture(GL_TEXTURE0);
+        }
+        if (!linked || !mandelbrot_orbit_texture) {
+            if (!linked) {
+                char log[512];
+                glGetProgramInfoLog(mandelbrot_perturb_program, sizeof(log), NULL, log);
+                printf("Mandelbrot perturbation link error: %s\n", log);
+            }
+            glDeleteProgram(mandelbrot_perturb_program);
+            mandelbrot_perturb_program = 0;
+        }
+    } else {
+        printf("Mandelbrot float orbit textures unavailable: OES_texture_float not supported\n");
+    }
+    printf("Mandelbrot perturbation prototype %s (R toggles comparison)\n", mandelbrot_perturb_program ? "available" : "unavailable: using direct shader");
     
     /* Create fullscreen quad VBO */
     float vertices[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
@@ -287,6 +381,23 @@ static void init_gl_shaders(void) {
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
     
     gl_initialized = 1;
+}
+
+static int upload_mandelbrot_reference(MandelbrotCamera camera) {
+    if (!mandelbrot_reference_orbit(camera, mandelbrot_orbit)) return 0;
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, mandelbrot_orbit_texture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, MANDELBROT_ORBIT_LENGTH, 1, GL_RGBA, GL_FLOAT, mandelbrot_orbit);
+    GLenum status = glGetError();
+    glActiveTexture(GL_TEXTURE0);
+    if (status != GL_NO_ERROR) {
+        printf("Mandelbrot orbit upload failed: 0x%x\n", status);
+        glDeleteProgram(mandelbrot_perturb_program);
+        glDeleteTextures(1, &mandelbrot_orbit_texture);
+        mandelbrot_perturb_program = 0;
+        mandelbrot_orbit_texture = 0;
+    }
+    return status == GL_NO_ERROR;
 }
 
 #endif
@@ -481,9 +592,6 @@ void render_modern_effect(Uint32 *buf, int w, int h) {
     }
 }
 
-#define NUM_IMAGE_FUNCTIONS 40
-#define NOAHS_FACE   0
-
 /* Global state */
 int ROTATION_DELAY = 30000;
 int logo_time = 4, image_time = 20;
@@ -545,20 +653,6 @@ EM_JS(int, get_canvas_height, (), {
 });
 #endif
 
-// Helper to convert 8-bit framebuffer to 32-bit RGBA
-void convert_8bit_to_32bit(const UCHAR *src, Uint32 *dst, int width, int height, const UCHAR *palette) {
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            int idx = src[y * width + x];
-            /* Scale 6-bit VGA palette (0-63) to 8-bit (0-255) */
-            Uint8 r = (palette[idx * 3 + 0] << 2) | (palette[idx * 3 + 0] >> 4);
-            Uint8 g = (palette[idx * 3 + 1] << 2) | (palette[idx * 3 + 1] >> 4);
-            Uint8 b = (palette[idx * 3 + 2] << 2) | (palette[idx * 3 + 2] >> 4);
-            dst[y * width + x] = (0xFFU << 24) | (r << 16) | (g << 8) | b;
-        }
-    }
-}
-
 // Render current frame to screen
 void render_frame(void) {
 #ifdef __EMSCRIPTEN__
@@ -574,14 +668,33 @@ void render_frame(void) {
             /* Modern mode: GPU-rendered effects via shaders */
             float time_sec = (SDL_GetTicks() - effect_time_base) / 1000.0f;
             
-            GLuint prog = shader_programs[current_modern_effect];
+            MandelbrotCamera camera;
+            int perturb = 0;
+            if (current_modern_effect == 4) {
+                camera = mandelbrot_camera(SDL_GetTicks() - effect_time_base);
+                if (use_mandelbrot_perturbation && mandelbrot_perturb_program)
+                    perturb = upload_mandelbrot_reference(camera);
+                if (mandelbrot_depth && !mandelbrot_perturb_program) {
+                    mandelbrot_depth = 0;
+                    restart_effect();
+                    camera = mandelbrot_camera(0);
+                    printf("Mandelbrot hybrid unavailable; returning to 200x\n");
+                }
+            }
+            GLuint prog = perturb ? mandelbrot_perturb_program : shader_programs[current_modern_effect];
             glUseProgram(prog);
             
             glUniform1f(glGetUniformLocation(prog, "time"), time_sec);
             glUniform2f(glGetUniformLocation(prog, "resolution"), (float)w, (float)h);
             if (current_modern_effect == 4) {
-                MandelbrotCamera camera = mandelbrot_camera(SDL_GetTicks() - effect_time_base);
-                glUniform2f(glGetUniformLocation(prog, "center"), (float)camera.center_x, (float)camera.center_y);
+                if (perturb) {
+                    glActiveTexture(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, mandelbrot_orbit_texture);
+                    glUniform1i(glGetUniformLocation(prog, "reference_orbit"), 1);
+                    glActiveTexture(GL_TEXTURE0);
+                } else {
+                    glUniform2f(glGetUniformLocation(prog, "center"), (float)camera.center_x, (float)camera.center_y);
+                }
                 glUniform1f(glGetUniformLocation(prog, "zoom"), (float)camera.zoom);
                 glUniform1i(glGetUniformLocation(prog, "max_iter"), camera.max_iter);
             }
@@ -642,6 +755,29 @@ void render_frame(void) {
 #endif
 }
 
+static void generate_current_image(void) {
+    generate_image(
+        (userOptionImageFuncNum < 0) ? imageFuncList[imageFuncListIndex] : userOptionImageFuncNum,
+        buf_graf, XMax/2, YMax/2, XMax, YMax, 255);
+}
+
+/* Move to the previous (-1) or next (+1) effect or classic pattern */
+static void step_effect(int step) {
+    if (modern_mode) {
+        current_modern_effect = (current_modern_effect + step + NUM_MODERN_EFFECTS) % NUM_MODERN_EFFECTS;
+        restart_effect();
+    } else if (current_state == STATE_LOGO_DISPLAY || current_state == STATE_LOGO_FADE) {
+        SKIP = TRUE;  /* No pattern list yet: just leave the intro */
+        return;
+    } else {
+        imageFuncListIndex = (imageFuncListIndex + step + NUM_IMAGE_FUNCTIONS) % NUM_IMAGE_FUNCTIONS;
+        generate_current_image();
+        mtime = time(NULL) + image_time;  /* Give the new pattern its full time */
+    }
+    SKIP = FALSE;  /* Don't skip, we already changed */
+    if (paused) render_frame();
+}
+
 // Handle SDL events
 void handle_sdl_events(void) {
     SDL_Event event;
@@ -654,6 +790,8 @@ void handle_sdl_events(void) {
             exit(0);
         } else if (event.type == SDL_KEYDOWN) {
             SDL_Keycode key = event.key.keysym.sym;
+            /* Holding a key only repeats prev/next, never the toggles */
+            if (event.key.repeat && key != SDLK_LEFT && key != SDLK_RIGHT) continue;
             if (key == SDLK_q || key == SDLK_ESCAPE) {
 #ifdef __EMSCRIPTEN__
                 emscripten_cancel_main_loop();
@@ -685,38 +823,27 @@ void handle_sdl_events(void) {
                 current_modern_effect = 4;
                 restart_effect();
                 SKIP = 1;
-            } else if (key == SDLK_LEFT) {
-                if (modern_mode) {
-                    current_modern_effect = (current_modern_effect - 1 + NUM_MODERN_EFFECTS) % NUM_MODERN_EFFECTS;
+            } else if (key == SDLK_r) {
+                use_mandelbrot_perturbation = !use_mandelbrot_perturbation;
+                printf("Mandelbrot perturbation %s\n", use_mandelbrot_perturbation ? "on" : "off");
+            } else if (key == SDLK_z) {
+#ifdef __EMSCRIPTEN__
+                if (mandelbrot_perturb_program) {
+                    mandelbrot_depth = (mandelbrot_depth + 1) % (sizeof(mandelbrot_zoom_limits) / sizeof(mandelbrot_zoom_limits[0]));
+                    modern_mode = 1;
+                    current_modern_effect = 4;
+                    use_mandelbrot_perturbation = 1;
                     restart_effect();
+                    SKIP = 1;
+                    printf("Mandelbrot depth: %.0fx (dive restarted)\n", mandelbrot_zoom_limits[mandelbrot_depth]);
                 } else {
-                    /* Classic mode: go to previous pattern */
-                    if (--imageFuncListIndex < 0) imageFuncListIndex = NUM_IMAGE_FUNCTIONS - 1;
-                    generate_image(
-                        (userOptionImageFuncNum < 0) ? imageFuncList[imageFuncListIndex] : userOptionImageFuncNum,
-                        buf_graf, XMax/2, YMax/2, XMax, YMax, 255);
+                    printf("Mandelbrot deeper zoom requires the hybrid renderer\n");
                 }
-                SKIP = 0; /* Don't skip, we already changed */
-            } else if (key == SDLK_RIGHT) {
-                if (modern_mode) {
-                    current_modern_effect = (current_modern_effect + 1) % NUM_MODERN_EFFECTS;
-                    restart_effect();
-                } else {
-                    /* Classic mode: go to next pattern */
-                    if (++imageFuncListIndex >= NUM_IMAGE_FUNCTIONS) imageFuncListIndex = 0;
-                    generate_image(
-                        (userOptionImageFuncNum < 0) ? imageFuncList[imageFuncListIndex] : userOptionImageFuncNum,
-                        buf_graf, XMax/2, YMax/2, XMax, YMax, 255);
-                }
-                SKIP = 0; /* Don't skip, we already changed */
+#endif
+            } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+                step_effect(key == SDLK_RIGHT ? 1 : -1);
             }
         }
-    }
-}
-
-void writePixel(int x, int y, int color) {
-    if (x >= 0 && x <= XMax && y >= 0 && y <= YMax) {
-        buf_graf[y * (XMax+1) + x] = (UCHAR)color;
     }
 }
 
@@ -727,186 +854,6 @@ void printStrArray(char *strArray[]) {
 }
 
 void setNewVideoMode(void) {}
-
-void makeShuffledList(int *list, int listSize) {
-    int entryNum, r;
-    for (entryNum = 0; entryNum < listSize; ++entryNum)
-        list[entryNum] = -1;
-    for (entryNum = 0; entryNum < listSize; ++entryNum) {
-        do
-            r = RANDOM(listSize);
-        while (list[r] != -1);
-        list[r] = entryNum;
-    }
-}
-
-int generate_image(int imageFuncNum, UCHAR *buf_graf, int xcenter, int ycenter, int xmax, int ymax, int colormax)
-{
-  long x, y, dx, dy, dist, angle;
-  long color;
-  long a1, a2, a3, a4, x1,x2,x3,x4,y1,y2,y3,y4;
-  
-  x1 = RANDOM(40)-20;  x2 = RANDOM(40)-20;  x3 = RANDOM(40)-20;  x4 = RANDOM(40)-20;
-  y1 = RANDOM(40)-20;  y2 = RANDOM(40)-20;  y3 = RANDOM(40)-20;  y4 = RANDOM(40)-20;
-  
-  a1 = RANDOM(ANGLE_UNIT);  a2 = RANDOM(ANGLE_UNIT);  a3 = RANDOM(ANGLE_UNIT);  a4 = RANDOM(ANGLE_UNIT);
-  (void)a1; (void)a2; (void)a3; (void)a4; /* suppress unused warnings */
-  
-  for (y = 0; y < ymax; ++y) {
-    for (x = 0; x < xmax; ++x) {
-      dx = x - xcenter;
-      dy = y - ycenter;
-      dist  = lut_dist(dx, dy);
-      angle = lut_angle(dx, dy);
-      
-      switch (imageFuncNum) {
-        case 0: color = angle + lut_sin(dist * 10) / 64 +
-                  lut_cos(x * ANGLE_UNIT / xmax * 2) / 32 +
-                  lut_cos(y * ANGLE_UNIT / ymax * 2) / 32; break;
-        case 1: color = angle + lut_sin(dist * 10) / 16 +
-                  lut_cos(x * ANGLE_UNIT / xmax * 2) / 8 +
-                  lut_cos(y * ANGLE_UNIT / ymax * 2) / 8; break;
-        case 2: color = lut_sin(lut_dist(dx + x1, dy + y1) * 4) / 32 +
-                  lut_sin(lut_dist(dx + x2, dy + y2) * 8) / 32 +
-                  lut_sin(lut_dist(dx + x3, dy + y3) * 16) / 32 +
-                  lut_sin(lut_dist(dx + x4, dy + y4) * 32) / 32; break;
-        case 3: color = angle + lut_sin(lut_dist(dx + 20, dy) * 10) / 32 +
-                  angle + lut_sin(lut_dist(dx - 20, dy) * 10) / 32; break;
-        case 4: color = lut_sin(dist) / 16; break;
-        case 5: color = lut_cos(x * ANGLE_UNIT / xmax) / 8 +
-                  lut_cos(y * ANGLE_UNIT / ymax) / 8 +
-                  angle + lut_sin(dist) / 32; break;
-        case 6: color = lut_sin(lut_dist(dx, dy - 20) * 4) / 32 +
-                  lut_sin(lut_dist(dx + 20, dy + 20) * 4) / 32 +
-                  lut_sin(lut_dist(dx - 20, dy + 20) * 4) / 32; break;
-        case 7: color = angle +
-                  lut_sin(lut_dist(dx, dy - 20) * 8) / 32 +
-                  lut_sin(lut_dist(dx + 20, dy + 20) * 8) / 32 +
-                  lut_sin(lut_dist(dx - 20, dy + 20) * 8) / 32; break;
-        case 8: color = lut_sin(lut_dist(dx, dy - 20) * 12) / 32 +
-                  lut_sin(lut_dist(dx + 20, dy + 20) * 12) / 32 +
-                  lut_sin(lut_dist(dx - 20, dy + 20) * 12) / 32; break;
-        case 9: color = dist + lut_sin(5 * angle) / 64; break;
-        case 10: color = lut_cos(x * ANGLE_UNIT / xmax * 2) / 4 +
-                   lut_cos(y * ANGLE_UNIT / ymax * 2) / 4; break;
-        case 11: color = lut_cos(x * ANGLE_UNIT / xmax) / 8 +
-                   lut_cos(y * ANGLE_UNIT / ymax) / 8; break;
-        case 12: color = dist; break;
-        case 13: color = angle; break;
-        case 14: color = angle + lut_sin(dist * 8) / 32; break;
-        case 15: color = lut_sin(dist * 4) / 32; break;
-        case 16: color = dist + lut_sin(dist * 4) / 32; break;
-        case 17: color = lut_sin(lut_cos(2 * x * ANGLE_UNIT / xmax)) / (20 + dist)
-                   + lut_sin(lut_cos(2 * y * ANGLE_UNIT / ymax)) / (20 + dist); break;
-        case 18: color = lut_cos(7 * x * ANGLE_UNIT / xmax) / (20 + dist) +
-                   lut_cos(7 * y * ANGLE_UNIT / ymax) / (20 + dist); break;
-        case 19: color = lut_cos(17 * x * ANGLE_UNIT / xmax) / (20 + dist) +
-                   lut_cos(17 * y * ANGLE_UNIT / ymax) / (20 + dist); break;
-        case 20: color = lut_cos(17 * x * ANGLE_UNIT / xmax) / 32 +
-                   lut_cos(17 * y * ANGLE_UNIT / ymax) / 32 + dist + angle; break;
-        case 21: color = lut_cos(7 * x * ANGLE_UNIT / xmax) / 32 +
-                   lut_cos(7 * y * ANGLE_UNIT / ymax) / 32 + dist; break;
-        case 22: color = lut_cos(7 * x * ANGLE_UNIT / xmax) / 32 +
-                   lut_cos(7 * y * ANGLE_UNIT / ymax) / 32 +
-                   lut_cos(11 * x * ANGLE_UNIT / xmax) / 32 +
-                   lut_cos(11 * y * ANGLE_UNIT / ymax) / 32; break;
-        case 23: color = lut_sin(angle * 7) / 32; break;
-        case 24: color = lut_sin(lut_dist(dx + x1, dy + y1) * 2) / 12 +
-                   lut_sin(lut_dist(dx + x2, dy + y2) * 4) / 12 +
-                   lut_sin(lut_dist(dx + x3, dy + y3) * 6) / 12 +
-                   lut_sin(lut_dist(dx + x4, dy + y4) * 8) / 12; break;
-        case 25: color = angle + lut_sin(lut_dist(dx + x1, dy + y1) * 2) / 16 +
-                   angle + lut_sin(lut_dist(dx + x2, dy + y2) * 4) / 16 +
-                   lut_sin(lut_dist(dx + x3, dy + y3) * 6) / 8 +
-                   lut_sin(lut_dist(dx + x4, dy + y4) * 8) / 8; break;
-        case 26: color = angle + lut_sin(lut_dist(dx + x1, dy + y1) * 2) / 12 +
-                   angle + lut_sin(lut_dist(dx + x2, dy + y2) * 4) / 12 +
-                   angle + lut_sin(lut_dist(dx + x3, dy + y3) * 6) / 12 +
-                   angle + lut_sin(lut_dist(dx + x4, dy + y4) * 8) / 12; break;
-        case 27: color = lut_sin(lut_dist(dx + x1, dy + y1) * 2) / 32 +
-                   lut_sin(lut_dist(dx + x2, dy + y2) * 4) / 32 +
-                   lut_sin(lut_dist(dx + x3, dy + y3) * 6) / 32 +
-                   lut_sin(lut_dist(dx + x4, dy + y4) * 8) / 32; break;
-        case 28:
-          if (y == 0 || x == 0) color = RANDOM(16);
-          else color = (*(buf_graf + (xmax * y) + (x-1)) +
-                        *(buf_graf + (xmax * (y-1)) + x)) / 2 + RANDOM(16) - 8;
-          break;
-        case 29:
-          if (y == 0 || x == 0) color = RANDOM(1024);
-          else color = dist/6 + (*(buf_graf + (xmax * y) + (x-1)) +
-                        *(buf_graf + (xmax * (y-1)) + x)) / 2 + RANDOM(16) - 8;
-          break;
-        case 30: color = lut_sin(lut_dist(dx, dy - 20) * 4) / 32 ^
-                   lut_sin(lut_dist(dx + 20, dy + 20) * 4) / 32 ^
-                   lut_sin(lut_dist(dx - 20, dy + 20) * 4) / 32; break;
-        case 31: color = (angle % (ANGLE_UNIT/4)) ^ dist; break;
-        case 32: color = dy ^ dx; break;
-        case 33:
-          if (y == 0 || x == 0) color = RANDOM(16);
-          else color = (*(buf_graf + (xmax * y) + (x-1)) +
-                        *(buf_graf + (xmax * (y-1)) + x)) / 2;
-          color += RANDOM(2) - 1;
-          if (color < 64) color += RANDOM(16) - 8;
-          break;
-        case 34:
-          if (y == 0 || x == 0) color = RANDOM(16);
-          else color = (*(buf_graf + (xmax * y) + (x-1)) +
-                        *(buf_graf + (xmax * (y-1)) + x)) / 2;
-          if (color < 100) color += RANDOM(16) - 8;
-          break;
-        case 35:
-          color = angle + lut_sin(dist * 8) / 32;
-          dx = x - xcenter; dy = (y - ycenter) * 2;
-          dist = lut_dist(dx, dy); angle = lut_angle(dx, dy);
-          color = (color + angle + lut_sin(dist * 8) / 32) / 2;
-          break;
-        case 36:
-          color = angle + lut_sin(dist * 10) / 16 +
-            lut_cos(x * ANGLE_UNIT / xmax * 2) / 8 +
-            lut_cos(y * ANGLE_UNIT / ymax * 2) / 8;
-          dx = x - xcenter; dy = (y - ycenter) * 2;
-          dist = lut_dist(dx, dy); angle = lut_angle(dx, dy);
-          color = (color + angle + lut_sin(dist * 8) / 32) / 2;
-          break;
-        case 37:
-          color = angle + lut_sin(dist * 10) / 16 +
-            lut_cos(x * ANGLE_UNIT / xmax * 2) / 8 +
-            lut_cos(y * ANGLE_UNIT / ymax * 2) / 8;
-          dx = x - xcenter; dy = (y - ycenter) * 2;
-          dist = lut_dist(dx, dy); angle = lut_angle(dx, dy);
-          color = (color + angle + lut_sin(dist * 10) / 16 +
-            lut_cos(x * ANGLE_UNIT / xmax * 2) / 8 +
-            lut_cos(y * ANGLE_UNIT / ymax * 2) / 8) / 2;
-          break;
-        case 38:
-          if (dy % 2) { dy *= 2; dist = lut_dist(dx, dy); angle = lut_angle(dx, dy); }
-          color = angle + lut_sin(dist * 8) / 32;
-          break;
-        case 39:
-          color = (angle % (ANGLE_UNIT/4)) ^ dist;
-          dx = x - xcenter; dy = (y - ycenter) * 2;
-          dist = lut_dist(dx, dy); angle = lut_angle(dx, dy);
-          color = (color + ((angle % (ANGLE_UNIT/4)) ^ dist)) / 2;
-          break;
-        case 40:
-          color = dy ^ dx;
-          dx = x - xcenter; dy = (y - ycenter) * 2;
-          color = (color + (dy ^ dx)) / 2;
-          break;
-        default:
-          color = RANDOM(colormax - 1) + 1;
-          break;
-      }
-      
-      color = color % (colormax - 1);
-      if (color < 0) color += (colormax - 1);
-      ++color;
-      *(buf_graf + (xmax * y) + x) = (UCHAR)color;
-    }
-  }
-  return 0;
-}
 
 void newpal(void) {
     int pt = RANDOM(NUM_PALETTE_TYPES + 1);
@@ -943,7 +890,7 @@ static const char *texture_frag_src =
     "varying vec2 uv;\n"
     "uniform sampler2D tex;\n"
     "void main() {\n"
-    "    gl_FragColor = texture2D(tex, uv);\n"
+    "    gl_FragColor = texture2D(tex, uv).bgra;\n"
     "}\n";
 #endif
 
@@ -1049,7 +996,9 @@ void main_loop_iteration(void) {
     handle_sdl_events();
     
     if (paused) {
-        SDL_Delay(10);
+#ifndef __EMSCRIPTEN__
+        SDL_Delay(10);  /* in a browser this would busy-wait the page */
+#endif
         return;
     }
 
@@ -1107,11 +1056,7 @@ void main_loop_iteration(void) {
             }
 
             /* Generate new image */
-            generate_image(
-                (userOptionImageFuncNum < 0) ? 
-                    imageFuncList[imageFuncListIndex] : 
-                    userOptionImageFuncNum,
-                buf_graf, XMax/2, YMax/2, XMax, YMax, 255);
+            generate_current_image();
 
             /* Create new target palette */
             paletteTypeNum = RANDOM(NUM_PALETTE_TYPES + 1);
@@ -1180,7 +1125,7 @@ int main(int argc, char *argv[]) {
     RANDOMIZE();
     
     printf("Acidwarp WebGL Edition (2025)\n");
-    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Mode [D]=Mandelbrot Dive [F]=Fullscreen [ESC]=Quit\n");
+    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Mode [D]=Mandelbrot Dive [R]=Compare Renderers [Z]=Zoom Step [F]=Fullscreen [ESC]=Quit\n");
     
     graphicsinit();
 

@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -O2 -funroll-all-loops -std=c99
 LDFLAGS = -lSDL2 -lGL -lGLEW -lm
-SOURCES = acidwarp.c bit_map.c lut.c palinit.c rolnfade.c warp_text.c renderer_gl.c effects_rgb.c
+SOURCES = acidwarp.c bit_map.c image.c lut.c palinit.c rolnfade.c warp_text.c renderer_gl.c effects_rgb.c
 OBJECTS = $(SOURCES:.c=.o)
 
 acidwarp: $(OBJECTS)

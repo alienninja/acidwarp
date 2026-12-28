@@ -6,7 +6,14 @@ set -e
 
 echo "Building Acidwarp for production..."
 
-emcc acidwarp.c bit_map.c lut.c palinit.c rolnfade.c warp_text.c \
+emcc acidwarp.c \
+    ../acidwarp/bit_map.c \
+    ../acidwarp/image.c \
+    ../acidwarp/lut.c \
+    ../acidwarp/palinit.c \
+    ../acidwarp/rolnfade.c \
+    ../acidwarp/warp_text.c \
+    -I../acidwarp \
     -s USE_SDL=2 \
     -s WASM=1 \
     -s ALLOW_MEMORY_GROWTH=1 \

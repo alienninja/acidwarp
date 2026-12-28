@@ -3,24 +3,17 @@
 // (c) 2025 Acidwarp Modernization
 #include <stdint.h>
 
-// --- Palette constants for intro effect ---
-#define PALETTE_SIZE 256
-#define COLOR_CHANNELS 3
-
-// Define global intro palette and buffer for intro rendering
-#define INTRO_WIDTH 320
-#define INTRO_HEIGHT 200
-uint8_t intro_palette[PALETTE_SIZE * COLOR_CHANNELS];
-uint8_t intro_8bit_buf[INTRO_WIDTH * INTRO_HEIGHT];
-
 #include "handy.h"
 #include "acidwarp.h"
 #include "effects_rgb.h"
+#include "image.h"
+#include "rolnfade.h"
 #include <GL/glew.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <unistd.h>
 #include <stdbool.h>
@@ -350,11 +343,8 @@ static void renderer_gl_present_julia_shader(float time_s) {
     SDL_GL_SwapWindow(gl_window);
 }
 
-// Display an animated RGBA buffer (classic intro) as a fullscreen OpenGL texture for a given duration (ms)
-void renderer_gl_show_intro_texture(const uint32_t *rgba_buffer, int width, int height, int display_ms) {
-    // We'll need to animate the palette, so accept the 8-bit buffer and palette
-    extern void cycle_intro_palette(uint8_t *palette, int frame); // We'll define this below
-    extern void convert_8bit_to_32bit(const uint8_t *buffer, uint32_t *out_rgba, int width, int height, const uint8_t *palette);
+// Show the 8-bit classic intro image, rolling its palette, for display_ms or until a keypress
+void renderer_gl_show_intro(const uint8_t *image, uint8_t *palette, int width, int height, int display_ms) {
     uint32_t *frame_rgba = (uint32_t*)malloc(width * height * sizeof(uint32_t));
     GLuint tex = 0;
     glGenTextures(1, &tex);
@@ -365,17 +355,15 @@ void renderer_gl_show_intro_texture(const uint32_t *rgba_buffer, int width, int 
     Uint32 start = SDL_GetTicks();
     SDL_Event event;
     int running = 1;
-    int frame = 0;
     while (running && (SDL_GetTicks() - start < (Uint32)display_ms)) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) running = 0;
             if (event.type == SDL_KEYDOWN) running = 0;
         }
-        // Animate palette
-        cycle_intro_palette(intro_palette, frame);
-        convert_8bit_to_32bit(intro_8bit_buf, frame_rgba, width, height, intro_palette);
+        rollMainPalArrayAndLoadDACRegs(palette);
+        convert_8bit_to_32bit(image, frame_rgba, width, height, palette);
         glBindTexture(GL_TEXTURE_2D, tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, frame_rgba);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_BGRA, GL_UNSIGNED_BYTE, frame_rgba);
 
         glViewport(0, 0, gl_width, gl_height);
         glMatrixMode(GL_PROJECTION);
@@ -407,21 +395,9 @@ void renderer_gl_show_intro_texture(const uint32_t *rgba_buffer, int width, int 
         glEnd();
         SDL_GL_SwapWindow(gl_window);
         SDL_Delay(16);
-        frame++;
     }
     glDeleteTextures(1, &tex);
     free(frame_rgba);
-}
-
-// Dummy palette cycling for now (replace with real logic)
-void cycle_intro_palette(uint8_t *palette, int frame) {
-    // Example: simple flash
-    int flash = (frame / 15) % 2 ? 32 : 0;
-    for (int i = 0; i < PALETTE_SIZE * COLOR_CHANNELS; ++i) {
-        int v = palette[i] + flash;
-        if (v > 255) v = 255;
-        palette[i] = (uint8_t)v;
-    }
 }
 
 void renderer_gl_cleanup() {
