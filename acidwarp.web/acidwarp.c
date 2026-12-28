@@ -17,6 +17,7 @@
 #include <emscripten.h>
 #include <emscripten/html5.h>
 #include <GLES3/gl3.h>
+#include "fractal_shaders.h"
 #endif
 
 #include "../acidwarp/warp_text.h"
@@ -37,7 +38,8 @@ int paused = 0;
 int locked = 0;
 int modern_mode = 0;  // 0 = classic (original patterns), 1 = modern (RGB effects)
 int current_modern_effect = 0;
-#define NUM_MODERN_EFFECTS 6
+#define NUM_MODERN_EFFECTS 9
+#define NUM_SOFTWARE_EFFECTS 6  /* effects 0-5 also run without WebGL */
 #define MANDELBROT_ORBIT_LENGTH 384
 static const double mandelbrot_zoom_limits[] = {200.0, 1000.0, 10000.0};
 static int mandelbrot_depth = 0;
@@ -262,37 +264,6 @@ static const char *frag_mandelbrot_perturb_v1 =
     "    gl_FragColor = vec4(color, 1.0);\n"
     "}\n";
 
-static const char *frag_burning_ship_v1 = 
-    "precision highp float;\n"
-    "varying vec2 uv;\n"
-    "uniform float time;\n"
-    "uniform vec2 resolution;\n"
-    "void main() {\n"
-    "    float t = time * 0.05;\n"
-    "    float zoom = 2.5 + sin(t * 0.3) * 1.5;\n"
-    "    vec2 center = vec2(-1.76, -0.028);\n"  /* Centered on the main ship */
-    "    vec2 p = (uv - 0.5) * 2.0;\n"
-    "    p.x *= resolution.x / resolution.y;\n"
-    "    vec2 c = p / zoom + center;\n"
-    "    vec2 z = vec2(0.0);\n"
-    "    float iter = 0.0;\n"
-    "    for (int i = 0; i < 200; i++) {\n"
-    "        if (dot(z, z) > 4.0) break;\n"
-    "        z = vec2(z.x * z.x - z.y * z.y, abs(2.0 * z.x * z.y)) + c;\n"
-    "        iter += 1.0;\n"
-    "    }\n"
-    "    if (iter >= 199.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
-    "    float smooth_iter = iter + 1.0 - log(log(length(z))) / log(2.0);\n"
-    "    float hue = mod(smooth_iter * 0.05 + t * 0.3, 1.0);\n"
-    "    vec3 col;\n"
-    "    if (hue < 0.2) col = vec3(hue * 5.0, 0.0, 0.0);\n"
-    "    else if (hue < 0.4) col = vec3(1.0, (hue - 0.2) * 5.0, 0.0);\n"
-    "    else if (hue < 0.6) col = vec3(1.0, 1.0, (hue - 0.4) * 5.0);\n"
-    "    else if (hue < 0.8) col = vec3(1.0 - (hue - 0.6) * 5.0, 1.0, 1.0);\n"
-    "    else col = vec3(0.0, 1.0 - (hue - 0.8) * 5.0, 1.0 - (hue - 0.8) * 2.5);\n"
-    "    gl_FragColor = vec4(col, 1.0);\n"
-    "}\n";
-
 static const char *fragment_shaders[NUM_MODERN_EFFECTS];
 
 static GLuint compile_shader(GLenum type, const char *src) {
@@ -335,10 +306,10 @@ static void init_gl_shaders(void) {
     fragment_shaders[3] = frag_swirl_v1;
     fragment_shaders[4] = frag_mandelbrot_v1;
     fragment_shaders[5] = frag_burning_ship_v1;
+    fragment_shaders[6] = frag_julia_v1;
+    fragment_shaders[7] = frag_apollonian_v1;
+    fragment_shaders[8] = frag_mandelbulb_v1;
     
-    for (int i = 0; i < NUM_MODERN_EFFECTS; i++) {
-        shader_programs[i] = create_program(fragment_shaders[i]);
-    }
     if (emscripten_webgl_enable_extension(emscripten_webgl_get_current_context(), "OES_texture_float")) {
         mandelbrot_perturb_program = create_program(frag_mandelbrot_perturb_v1);
         GLint linked = 0;
@@ -681,6 +652,9 @@ void render_frame(void) {
                     printf("Mandelbrot hybrid unavailable; returning to 200x\n");
                 }
             }
+            /* Compile on first use to keep page load fast */
+            if (!perturb && !shader_programs[current_modern_effect])
+                shader_programs[current_modern_effect] = create_program(fragment_shaders[current_modern_effect]);
             GLuint prog = perturb ? mandelbrot_perturb_program : shader_programs[current_modern_effect];
             glUseProgram(prog);
             
@@ -775,7 +749,11 @@ static void resume_classic(void) {
 /* Move to the previous (-1) or next (+1) effect or classic pattern */
 static void step_effect(int step) {
     if (modern_mode) {
-        current_modern_effect = (current_modern_effect + step + NUM_MODERN_EFFECTS) % NUM_MODERN_EFFECTS;
+        int count = NUM_SOFTWARE_EFFECTS;
+#ifdef __EMSCRIPTEN__
+        if (gl_initialized) count = NUM_MODERN_EFFECTS;
+#endif
+        current_modern_effect = (current_modern_effect + step + count) % count;
         restart_effect();
     } else if (current_state == STATE_LOGO_DISPLAY || current_state == STATE_LOGO_FADE) {
         SKIP = TRUE;  /* No pattern list yet: just leave the intro */

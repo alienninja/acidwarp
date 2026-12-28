@@ -13,13 +13,16 @@ A mesmerizing visual effects program originally created by Noah Spurrier in 1992
 - Palette cycling and color effects
 - Faithful recreation of the DOS-era experience
 
-### Modern Mode (6 GPU-Accelerated Effects)
+### Modern Mode (9 GPU-Accelerated Effects)
 - **Plasma** - Classic plasma waves with shifting colors
 - **Tunnel** - Infinite twisting tunnel zoom
 - **Rings** - Expanding concentric rings
 - **Swirl** - Endless spiral vortex
 - **Mandelbrot** - Animated fractal with rainbow colors
-- **Burning Ship** - Burning Ship fractal visualization
+- **Burning Ship** - Dive from the whole fractal to the small ship on its bow line
+- **Julia** - Julia set that continuously morphs between shapes
+- **Apollonian** - Flight through an endless 3D lattice of spheres
+- **Mandelbulb** - Rotating, shape-shifting 3D Mandelbrot
 
 ## Controls
 
