@@ -38,7 +38,7 @@ int paused = 0;
 int locked = 0;
 int modern_mode = 0;  // 0 = classic (original patterns), 1 = modern (RGB effects)
 int current_modern_effect = 0;
-#define NUM_MODERN_EFFECTS 9
+#define NUM_MODERN_EFFECTS 10
 #define NUM_SOFTWARE_EFFECTS 6  /* effects 0-5 also run without WebGL */
 #define MANDELBROT_ORBIT_LENGTH 384
 static const double mandelbrot_zoom_limits[] = {200.0, 1000.0, 10000.0};
@@ -309,6 +309,7 @@ static void init_gl_shaders(void) {
     fragment_shaders[6] = frag_julia_v1;
     fragment_shaders[7] = frag_apollonian_v1;
     fragment_shaders[8] = frag_mandelbulb_v1;
+    fragment_shaders[9] = frag_mandelbox_v1;
     
     if (emscripten_webgl_enable_extension(emscripten_webgl_get_current_context(), "OES_texture_float")) {
         mandelbrot_perturb_program = create_program(frag_mandelbrot_perturb_v1);
