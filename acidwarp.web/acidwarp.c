@@ -761,6 +761,17 @@ static void generate_current_image(void) {
         buf_graf, XMax/2, YMax/2, XMax, YMax, 255);
 }
 
+/* Return from modern mode with a fresh pattern. The classic state machine does
+ * not run in modern mode, so it may still be at the intro. */
+static void resume_classic(void) {
+    if (current_state == STATE_LOGO_DISPLAY || current_state == STATE_LOGO_FADE) {
+        makeShuffledList(imageFuncList, NUM_IMAGE_FUNCTIONS);
+        imageFuncListIndex = -1;  /* Will be incremented to 0 */
+    }
+    current_state = STATE_NEW_IMAGE;
+    SKIP = FALSE;
+}
+
 /* Move to the previous (-1) or next (+1) effect or classic pattern */
 static void step_effect(int step) {
     if (modern_mode) {
@@ -817,12 +828,11 @@ void handle_sdl_events(void) {
                 /* Toggle modern/classic mode */
                 modern_mode = !modern_mode;
                 if (modern_mode) restart_effect();
-                SKIP = 1; /* Force new image */
+                else resume_classic();
             } else if (key == SDLK_d) {
                 modern_mode = 1;
                 current_modern_effect = 4;
                 restart_effect();
-                SKIP = 1;
             } else if (key == SDLK_r) {
                 use_mandelbrot_perturbation = !use_mandelbrot_perturbation;
                 printf("Mandelbrot perturbation %s\n", use_mandelbrot_perturbation ? "on" : "off");
@@ -834,7 +844,6 @@ void handle_sdl_events(void) {
                     current_modern_effect = 4;
                     use_mandelbrot_perturbation = 1;
                     restart_effect();
-                    SKIP = 1;
                     printf("Mandelbrot depth: %.0fx (dive restarted)\n", mandelbrot_zoom_limits[mandelbrot_depth]);
                 } else {
                     printf("Mandelbrot deeper zoom requires the hybrid renderer\n");
@@ -1002,14 +1011,18 @@ void main_loop_iteration(void) {
         return;
     }
 
-    /* Classic mode: throttle to match original speed (~30ms per frame) */
-    if (!modern_mode) {
-        Uint32 now = SDL_GetTicks();
-        if (now - last_classic_frame_time < CLASSIC_FRAME_DELAY_MS) {
-            return;  /* Skip this frame to slow down */
-        }
-        last_classic_frame_time = now;
+    /* Modern effects animate from the clock; skip the classic pattern work */
+    if (modern_mode) {
+        render_frame();
+        return;
     }
+
+    /* Classic mode: throttle to match original speed (~30ms per frame) */
+    Uint32 now = SDL_GetTicks();
+    if (now - last_classic_frame_time < CLASSIC_FRAME_DELAY_MS) {
+        return;  /* Skip this frame to slow down */
+    }
+    last_classic_frame_time = now;
 
     switch (current_state) {
         case STATE_LOGO_DISPLAY:
@@ -1125,7 +1138,7 @@ int main(int argc, char *argv[]) {
     RANDOMIZE();
     
     printf("Acidwarp WebGL Edition (2025)\n");
-    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Mode [D]=Mandelbrot Dive [R]=Compare Renderers [Z]=Zoom Step [F]=Fullscreen [ESC]=Quit\n");
+    printf("Hotkeys: [SPACE]=Pause [LEFT/RIGHT]=Prev/Next [L]=Lock [M]=Classic/Modern [D]=Mandelbrot Dive [Z]=Zoom Step [F]=Fullscreen [ESC]=Quit\n");
     
     graphicsinit();
 
